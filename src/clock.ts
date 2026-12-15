@@ -31,6 +31,27 @@ export class HybridClock {
     return this.current();
   }
 
+  /**
+   * Fold a stamp from another replica into this clock. The result is strictly
+   * greater than both the local clock and `remote`, so anything written after
+   * seeing `remote` is ordered after it, even if this device's wall clock is behind.
+   */
+  receive(remote: Hlc): Hlc {
+    const physical = this.now();
+    const wall = Math.max(this.wall, remote.wall, physical);
+    if (wall === this.wall && wall === remote.wall) {
+      this.counter = Math.max(this.counter, remote.counter) + 1;
+    } else if (wall === this.wall) {
+      this.counter += 1;
+    } else if (wall === remote.wall) {
+      this.counter = remote.counter + 1;
+    } else {
+      this.counter = 0; // local physical time is ahead of everything we know
+    }
+    this.wall = wall;
+    return this.current();
+  }
+
   /** The most recent stamp this clock issued (or the zero stamp if none). */
   current(): Hlc {
     return { wall: this.wall, counter: this.counter, node: this.node };
