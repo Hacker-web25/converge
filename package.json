@@ -1,0 +1,16 @@
+{
+  "name": "converge",
+  "version": "0.1.0",
+  "description": "Offline-first shared checklist built on CRDTs: two devices edit offline, merge later, and no edit is lost.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
