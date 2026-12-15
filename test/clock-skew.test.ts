@@ -6,8 +6,8 @@ import { mergeRegister, writeRegister } from "../src/lww";
  * The bug this project exists to avoid.
  *
  * "Last write wins" sounds simple: stamp every edit with the device's clock and
- * keep the newest. It breaks as soon as one device's clock is wrong, which on
- * phones happens all the time (manual time, bad time zone, no network time).
+ * keep the newest. It breaks as soon as one device's clock is wrong, which can
+ * happen with manually set time, a wrong time zone or no network time.
  */
 
 const TEN_MINUTES = 10 * 60 * 1000;
