@@ -60,6 +60,21 @@ export function removeFromSet(state: OrSetState, element: string): OrSetState {
   return { adds: state.adds, removed };
 }
 
+/**
+ * Merge two replicas of the same set: keep every add either side has seen and
+ * every removal either side has made.
+ *
+ * Because it is just two unions, the result does not depend on the order the
+ * states arrive in, or on how many times the same state is merged.
+ */
+export function mergeOrSets(a: OrSetState, b: OrSetState): OrSetState {
+  const adds = new Map(a.adds);
+  for (const [tag, element] of b.adds) adds.set(tag, element);
+  const removed = new Set(a.removed);
+  for (const tag of b.removed) removed.add(tag);
+  return { adds, removed };
+}
+
 /** True while at least one add of `element` has not been removed. */
 export function hasElement(state: OrSetState, element: string): boolean {
   for (const [tag, added] of state.adds) {
