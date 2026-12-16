@@ -44,3 +44,20 @@ export function addToSet(state: OrSetState, clock: HybridClock, element: string)
   adds.set(tagOf(clock.tick()), element);
   return { adds, removed: state.removed };
 }
+
+/** True while at least one add of `element` has not been removed. */
+export function hasElement(state: OrSetState, element: string): boolean {
+  for (const [tag, added] of state.adds) {
+    if (added === element && !state.removed.has(tag)) return true;
+  }
+  return false;
+}
+
+/** Every element that is currently present, once each, in sorted order. */
+export function elements(state: OrSetState): string[] {
+  const present = new Set<string>();
+  for (const [tag, element] of state.adds) {
+    if (!state.removed.has(tag)) present.add(element);
+  }
+  return [...present].sort();
+}
