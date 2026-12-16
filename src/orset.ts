@@ -45,6 +45,21 @@ export function addToSet(state: OrSetState, clock: HybridClock, element: string)
   return { adds, removed: state.removed };
 }
 
+/**
+ * Remove an element by tombstoning every add of it that this replica has seen.
+ *
+ * Only the adds visible right now are covered. An add made on another device
+ * that has not synced yet has a tag this replica does not know about, so it
+ * is not removed and will survive the next merge.
+ */
+export function removeFromSet(state: OrSetState, element: string): OrSetState {
+  const removed = new Set(state.removed);
+  for (const [tag, added] of state.adds) {
+    if (added === element) removed.add(tag);
+  }
+  return { adds: state.adds, removed };
+}
+
 /** True while at least one add of `element` has not been removed. */
 export function hasElement(state: OrSetState, element: string): boolean {
   for (const [tag, added] of state.adds) {
