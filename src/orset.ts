@@ -1,3 +1,4 @@
+import type { HybridClock } from "./clock";
 import type { Hlc } from "./hlc";
 
 /**
@@ -31,4 +32,15 @@ export interface OrSetState {
 /** A set with nothing in it. */
 export function emptyOrSet(): OrSetState {
   return { adds: new Map(), removed: new Set() };
+}
+
+/**
+ * Add an element. Every add gets a brand-new tag, even if the element is
+ * already present, so a later removal can tell "this add" from "that add".
+ * Returns a new state and leaves the old one untouched.
+ */
+export function addToSet(state: OrSetState, clock: HybridClock, element: string): OrSetState {
+  const adds = new Map(state.adds);
+  adds.set(tagOf(clock.tick()), element);
+  return { adds, removed: state.removed };
 }
