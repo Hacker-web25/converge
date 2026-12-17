@@ -1,10 +1,11 @@
 import type { HybridClock } from "./clock";
 import { compareHlc } from "./hlc";
-import { writeRegister, type LwwRegister } from "./lww";
+import { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 import {
   addToSet,
   elements,
   emptyOrSet,
+  mergeOrSets,
   parseTag,
   removeFromSet,
   tagOf,
@@ -121,6 +122,32 @@ export function removeItem(state: ChecklistState, id: string): ChecklistState {
 export function restoreItem(state: ChecklistState, clock: HybridClock, id: string): ChecklistState {
   fieldsOf(state, id);
   return { items: addToSet(state.items, clock, id), fields: state.fields };
+}
+
+/**
+ * Merge two replicas of a checklist.
+ *
+ * The item sets merge as an OR-Set. For an item both sides know, each field
+ * merges on its own, so a text edit on one device and a tick on another both
+ * survive. An item only one side knows is taken as it is. Like the pieces it is
+ * built from, this is commutative, associative and idempotent.
+ */
+export function mergeChecklists(a: ChecklistState, b: ChecklistState): ChecklistState {
+  const fields = new Map<string, ItemFields>();
+  for (const id of new Set([...a.fields.keys(), ...b.fields.keys()])) {
+    const left = a.fields.get(id);
+    const right = b.fields.get(id);
+    if (left && right) {
+      fields.set(id, {
+        text: mergeRegister(left.text, right.text),
+        done: mergeRegister(left.done, right.done),
+      });
+    } else {
+      const only = left ?? right;
+      if (only) fields.set(id, only);
+    }
+  }
+  return { items: mergeOrSets(a.items, b.items), fields };
 }
 
 /**

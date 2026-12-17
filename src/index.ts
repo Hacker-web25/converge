@@ -1,4 +1,18 @@
 // converge: an offline-first shared checklist built on CRDTs.
+export {
+  addItem,
+  compareItemIds,
+  emptyChecklist,
+  listItems,
+  mergeChecklists,
+  removeItem,
+  restoreItem,
+  setDone,
+  setText,
+  type ChecklistItem,
+  type ChecklistState,
+  type ItemFields,
+} from "./checklist";
 export { HybridClock, type WallClock } from "./clock";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";
@@ -8,6 +22,7 @@ export {
   emptyOrSet,
   hasElement,
   mergeOrSets,
+  parseTag,
   removeFromSet,
   tagOf,
   type OrSetState,
