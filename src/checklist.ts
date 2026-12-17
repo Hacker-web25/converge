@@ -112,6 +112,18 @@ export function removeItem(state: ChecklistState, id: string): ChecklistState {
 }
 
 /**
+ * Bring a removed item back with its latest text and done flag. The id is
+ * re-added under a fresh tag, so the restore wins over every removal this
+ * replica has seen (and any concurrent removal elsewhere, since that one can
+ * only cover tags its device had observed). Throws if this replica has never
+ * seen the item.
+ */
+export function restoreItem(state: ChecklistState, clock: HybridClock, id: string): ChecklistState {
+  fieldsOf(state, id);
+  return { items: addToSet(state.items, clock, id), fields: state.fields };
+}
+
+/**
  * Order two item ids by creation stamp. An id made after seeing another one
  * always has the larger stamp (the clock guarantees it), so this order agrees
  * with "who was created first" even when device clocks disagree. Ids that are
