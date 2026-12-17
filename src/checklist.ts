@@ -79,6 +79,21 @@ export function setText(
 }
 
 /**
+ * Tick or untick an item. Only the done register is written, so a concurrent
+ * text edit on the same item survives. Throws if this replica has never seen
+ * the item.
+ */
+export function setDone(
+  state: ChecklistState,
+  clock: HybridClock,
+  id: string,
+  done: boolean,
+): ChecklistState {
+  const fields = fieldsOf(state, id);
+  return withFields(state, id, { ...fields, done: writeRegister(clock, done) });
+}
+
+/**
  * Order two item ids by creation stamp. An id made after seeing another one
  * always has the larger stamp (the clock guarantees it), so this order agrees
  * with "who was created first" even when device clocks disagree. Ids that are
