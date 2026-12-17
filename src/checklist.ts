@@ -1,6 +1,7 @@
 import type { HybridClock } from "./clock";
+import { compareHlc } from "./hlc";
 import { writeRegister, type LwwRegister } from "./lww";
-import { addToSet, elements, emptyOrSet, tagOf, type OrSetState } from "./orset";
+import { addToSet, elements, emptyOrSet, parseTag, tagOf, type OrSetState } from "./orset";
 
 /**
  * The editable fields of one checklist item. Each field is its own
@@ -50,12 +51,31 @@ export function addItem(
   return { state: { items: addToSet(state.items, clock, id), fields }, id };
 }
 
-/** The items a user should see: only present ones, with their current text and done flag. */
+/**
+ * Order two item ids by creation stamp. An id made after seeing another one
+ * always has the larger stamp (the clock guarantees it), so this order agrees
+ * with "who was created first" even when device clocks disagree. Ids that are
+ * not tags sort after real ones, by plain string order, so the result is still
+ * the same on every replica.
+ */
+export function compareItemIds(a: string, b: string): number {
+  const stampA = parseTag(a);
+  const stampB = parseTag(b);
+  if (stampA && stampB) return compareHlc(stampA, stampB);
+  if (stampA) return -1;
+  if (stampB) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The items a user should see, oldest first: only present ones, with their
+ * current text and done flag.
+ */
 export function listItems(state: ChecklistState): ChecklistItem[] {
   const visible: ChecklistItem[] = [];
   for (const id of elements(state.items)) {
     const fields = state.fields.get(id);
     if (fields) visible.push({ id, text: fields.text.value, done: fields.done.value });
   }
-  return visible;
+  return visible.sort((a, b) => compareItemIds(a.id, b.id));
 }
