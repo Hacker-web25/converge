@@ -1,6 +1,6 @@
 import type { HybridClock } from "./clock";
 import { writeRegister, type LwwRegister } from "./lww";
-import { addToSet, emptyOrSet, tagOf, type OrSetState } from "./orset";
+import { addToSet, elements, emptyOrSet, tagOf, type OrSetState } from "./orset";
 
 /**
  * The editable fields of one checklist item. Each field is its own
@@ -48,4 +48,14 @@ export function addItem(
   const fields = new Map(state.fields);
   fields.set(id, { text: writeRegister(clock, text), done: writeRegister(clock, false) });
   return { state: { items: addToSet(state.items, clock, id), fields }, id };
+}
+
+/** The items a user should see: only present ones, with their current text and done flag. */
+export function listItems(state: ChecklistState): ChecklistItem[] {
+  const visible: ChecklistItem[] = [];
+  for (const id of elements(state.items)) {
+    const fields = state.fields.get(id);
+    if (fields) visible.push({ id, text: fields.text.value, done: fields.done.value });
+  }
+  return visible;
 }
