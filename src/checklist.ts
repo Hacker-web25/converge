@@ -1,5 +1,5 @@
 import type { HybridClock } from "./clock";
-import { compareHlc } from "./hlc";
+import { compareHlc, type Hlc } from "./hlc";
 import { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 import {
   addToSet,
@@ -148,6 +148,33 @@ export function mergeChecklists(a: ChecklistState, b: ChecklistState): Checklist
     }
   }
   return { items: mergeOrSets(a.items, b.items), fields };
+}
+
+function* allStamps(state: ChecklistState): Iterable<Hlc> {
+  for (const fields of state.fields.values()) {
+    yield fields.text.stamp;
+    yield fields.done.stamp;
+  }
+  for (const tag of state.items.adds.keys()) {
+    const stamp = parseTag(tag);
+    if (stamp) yield stamp;
+  }
+  for (const tag of state.items.removed) {
+    const stamp = parseTag(tag);
+    if (stamp) yield stamp;
+  }
+}
+
+/**
+ * The newest stamp anywhere in the checklist (a register write, an add or a
+ * removal marker), or undefined for a checklist nothing has touched.
+ */
+export function latestStamp(state: ChecklistState): Hlc | undefined {
+  let latest: Hlc | undefined;
+  for (const stamp of allStamps(state)) {
+    if (!latest || compareHlc(stamp, latest) > 0) latest = stamp;
+  }
+  return latest;
 }
 
 /**
