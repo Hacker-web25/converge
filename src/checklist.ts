@@ -1,5 +1,6 @@
-import type { LwwRegister } from "./lww";
-import { emptyOrSet, type OrSetState } from "./orset";
+import type { HybridClock } from "./clock";
+import { writeRegister, type LwwRegister } from "./lww";
+import { addToSet, emptyOrSet, tagOf, type OrSetState } from "./orset";
 
 /**
  * The editable fields of one checklist item. Each field is its own
@@ -32,4 +33,19 @@ export interface ChecklistItem {
 /** A checklist with no items. */
 export function emptyChecklist(): ChecklistState {
   return { items: emptyOrSet(), fields: new Map() };
+}
+
+/**
+ * Add a new, not-yet-done item. Its id is a tag taken from this device's clock,
+ * so two devices can never create the same id. Returns the new state and the id.
+ */
+export function addItem(
+  state: ChecklistState,
+  clock: HybridClock,
+  text: string,
+): { state: ChecklistState; id: string } {
+  const id = tagOf(clock.tick());
+  const fields = new Map(state.fields);
+  fields.set(id, { text: writeRegister(clock, text), done: writeRegister(clock, false) });
+  return { state: { items: addToSet(state.items, clock, id), fields }, id };
 }
