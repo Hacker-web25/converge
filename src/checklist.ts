@@ -1,7 +1,15 @@
 import type { HybridClock } from "./clock";
 import { compareHlc } from "./hlc";
 import { writeRegister, type LwwRegister } from "./lww";
-import { addToSet, elements, emptyOrSet, parseTag, tagOf, type OrSetState } from "./orset";
+import {
+  addToSet,
+  elements,
+  emptyOrSet,
+  parseTag,
+  removeFromSet,
+  tagOf,
+  type OrSetState,
+} from "./orset";
 
 /**
  * The editable fields of one checklist item. Each field is its own
@@ -91,6 +99,16 @@ export function setDone(
 ): ChecklistState {
   const fields = fieldsOf(state, id);
   return withFields(state, id, { ...fields, done: writeRegister(clock, done) });
+}
+
+/**
+ * Remove an item from the list. Only the adds this replica has seen are
+ * removed (observed-remove), and the item's registers are kept so the item can
+ * be restored with its latest values. Removing an id that is not present does
+ * nothing.
+ */
+export function removeItem(state: ChecklistState, id: string): ChecklistState {
+  return { items: removeFromSet(state.items, id), fields: state.fields };
 }
 
 /**
