@@ -51,6 +51,33 @@ export function addItem(
   return { state: { items: addToSet(state.items, clock, id), fields }, id };
 }
 
+function fieldsOf(state: ChecklistState, id: string): ItemFields {
+  const fields = state.fields.get(id);
+  if (!fields) throw new Error(`unknown item: ${id}`);
+  return fields;
+}
+
+function withFields(state: ChecklistState, id: string, fields: ItemFields): ChecklistState {
+  const next = new Map(state.fields);
+  next.set(id, fields);
+  return { items: state.items, fields: next };
+}
+
+/**
+ * Change an item's text. Only the text register is written, so a concurrent
+ * change to the same item's done flag is not disturbed. Throws if this
+ * replica has never seen the item.
+ */
+export function setText(
+  state: ChecklistState,
+  clock: HybridClock,
+  id: string,
+  text: string,
+): ChecklistState {
+  const fields = fieldsOf(state, id);
+  return withFields(state, id, { ...fields, text: writeRegister(clock, text) });
+}
+
 /**
  * Order two item ids by creation stamp. An id made after seeing another one
  * always has the larger stamp (the clock guarantees it), so this order agrees
