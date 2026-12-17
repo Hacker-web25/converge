@@ -178,6 +178,24 @@ export function latestStamp(state: ChecklistState): Hlc | undefined {
 }
 
 /**
+ * Receive another replica's checklist on a device with the given clock.
+ *
+ * The clock first moves past the newest stamp in the remote state, then the
+ * two states merge. Anything this device writes afterwards therefore carries a
+ * stamp larger than everything it has seen, so a later edit beats an earlier
+ * one even when this device's wall clock runs behind.
+ */
+export function syncChecklist(
+  local: ChecklistState,
+  remote: ChecklistState,
+  clock: HybridClock,
+): ChecklistState {
+  const newest = latestStamp(remote);
+  if (newest) clock.receive(newest);
+  return mergeChecklists(local, remote);
+}
+
+/**
  * Order two item ids by creation stamp. An id made after seeing another one
  * always has the larger stamp (the clock guarantees it), so this order agrees
  * with "who was created first" even when device clocks disagree. Ids that are
