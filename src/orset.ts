@@ -16,6 +16,17 @@ export function tagOf(stamp: Hlc): Tag {
 }
 
 /**
+ * Read the stamp back out of a tag made by `tagOf`. Returns undefined for a
+ * string that is not shaped like a tag. The node id may itself contain colons,
+ * so only the first two colons split the string.
+ */
+export function parseTag(tag: Tag): Hlc | undefined {
+  const match = /^(\d+):(\d+):(.*)$/s.exec(tag);
+  if (!match) return undefined;
+  return { wall: Number(match[1]), counter: Number(match[2]), node: match[3] ?? "" };
+}
+
+/**
  * An observed-remove set of string elements (checklist item ids).
  *
  * Instead of storing "x is in the set", it stores every add as its own tagged
