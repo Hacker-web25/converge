@@ -6,6 +6,18 @@ export interface NetworkOptions {
   readonly minDelay?: number;
   /** Longest delivery delay in ms. Default: the same as `minDelay`. */
   readonly maxDelay?: number;
+  /** Chance from 0 to 1 that a message is silently lost. Default 0. */
+  readonly dropRate?: number;
+}
+
+/** Running totals, handy for checking what the network did. */
+export interface NetworkStats {
+  /** Calls to `send`. */
+  readonly sent: number;
+  /** Messages handed to a handler. */
+  readonly delivered: number;
+  /** Messages the network lost. */
+  readonly dropped: number;
 }
 
 /** Called when a message reaches a node. */
@@ -39,6 +51,8 @@ export class SimNetwork<M> {
   private readonly inFlight: InFlight<M>[] = [];
   private readonly minDelay: number;
   private readonly maxDelay: number;
+  private readonly dropRate: number;
+  private counts = { sent: 0, delivered: 0, dropped: 0 };
 
   constructor(
     private readonly random: () => number,
@@ -52,6 +66,15 @@ export class SimNetwork<M> {
     if (!Number.isInteger(this.maxDelay) || this.maxDelay < this.minDelay) {
       throw new RangeError(`maxDelay must be a whole number >= minDelay, got ${this.maxDelay}`);
     }
+    this.dropRate = options.dropRate ?? 0;
+    if (!(this.dropRate >= 0 && this.dropRate <= 1)) {
+      throw new RangeError(`dropRate must be between 0 and 1, got ${this.dropRate}`);
+    }
+  }
+
+  /** What has happened on the network so far. */
+  get stats(): NetworkStats {
+    return { ...this.counts };
   }
 
   /** The current virtual time in milliseconds, starting at 0. */
@@ -70,10 +93,18 @@ export class SimNetwork<M> {
     this.handlers.set(id, handler);
   }
 
-  /** Send a message. It arrives after a random delay between `minDelay` and `maxDelay`. */
+  /**
+   * Send a message. Unless the network loses it, it arrives after a random delay
+   * between `minDelay` and `maxDelay`.
+   */
   send(from: NodeId, to: NodeId, message: M): void {
     if (!this.handlers.has(from)) throw new Error(`unknown node: ${from}`);
     if (!this.handlers.has(to)) throw new Error(`unknown node: ${to}`);
+    this.counts.sent++;
+    if (this.random() < this.dropRate) {
+      this.counts.dropped++;
+      return;
+    }
     const delay = this.minDelay + Math.floor(this.random() * (this.maxDelay - this.minDelay + 1));
     this.enqueue({ seq: this.nextSeq++, deliverAt: this.time + delay, from, to, message });
   }
@@ -106,6 +137,7 @@ export class SimNetwork<M> {
       if (!next || next.deliverAt > target) break;
       this.inFlight.shift();
       this.time = next.deliverAt;
+      this.counts.delivered++;
       this.handlers.get(next.to)?.(next.from, next.message);
       delivered++;
     }
