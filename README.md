@@ -2,7 +2,7 @@
 
 An offline-first shared checklist built on CRDTs. Two devices edit the same list with no connection, sync later, and nobody's edit is lost.
 
-**Status:** the clock, the register, the item set and the checklist document (items with a text and a done flag, merged field by field) are done and tested. Sync over a simulated network, persistence and a UI are next (see the roadmap).
+**Status:** the clock, the register, the item set, the checklist document and sync between devices over a simulated faulty network (loss, duplicates, reordering, partitions) are done and tested. Persistence and a UI are next (see the roadmap).
 
 ## The problem
 
@@ -31,6 +31,10 @@ The phone's edit was clearly the later one, and it is silently thrown away. `tes
   - `removeItem` and `restoreItem` use the item set. A removed item keeps its registers, so restoring it brings back its latest text and tick. A restore adds a fresh tag, so it wins over removals it has seen.
   - `listItems` shows present items oldest first. The order comes from the stamp inside each id, and a device that has seen an item stamps its own items after it, so a device with a slow clock does not jump to the top of the list.
   - `mergeChecklists` merges the item sets and, for each item both sides know, each register separately. `syncChecklist` first moves the receiving device's clock past the newest stamp it received (`latestStamp`) and then merges, so a later edit beats an earlier one even when the editing device's clock is behind.
+- **Simulated network** (`src/network.ts`). `SimNetwork` runs on a virtual clock and a seeded random generator, so a run can be replayed exactly. It can delay each message by a random amount (so a later message can overtake an earlier one), drop messages, deliver some twice, and split nodes into partitions that cannot reach each other until healed. A message is checked against the partition both when it is sent and when it is due, so messages already on their way when a partition starts are lost too. It keeps counts of everything it did.
+- **Digest** (`src/digest.ts`). `canonicalForm` writes a checklist state as text that is identical for equal states, however their maps were filled in, and `digestOf` turns that into a 14-digit fingerprint. Two devices compare fingerprints to find out whether they already agree.
+- **Peer and protocol** (`src/peer.ts`). A `Peer` is one device: a checklist, a clock and the local edits. Syncing uses two messages. A `hello` carries only a digest. A device that gets a `hello` with a different digest answers with its whole state and asks for the sender's in return. A device that receives a state merges it with `syncChecklist`, and answers with the merged result only if that holds something the sender lacked. Because a merge is safe to repeat and to do in any order, the protocol needs no acknowledgements, sequence numbers or retries: a lost message is made up for by the next greeting, a duplicate changes nothing, and a late message can never roll anything back.
+- **Cluster** (`src/cluster.ts`). A few peers on one `SimNetwork`, with each device's wall clock offset by an optional skew. On each round every peer greets a random other peer. `runUntilConverged` runs until all devices hold the same checklist. The cluster counts messages by kind, which shows that once devices agree they exchange only the tiny greetings and no whole states.
 
 ## How it is tested
 
@@ -46,6 +50,12 @@ The phone's edit was clearly the later one, and it is silently thrown away. `tes
 - Checklist against a model: the expected final list is computed from a log of every add, every covered tag and every field write, with its own stamp comparison and without calling the merge code. An item must be present exactly when one of its adds was never covered, and each field must hold the newest write ever made to it, removed items included.
 - `test/checklist.whole-item.test.ts` shows why there is one register per field. With one register per item, two edits to different fields clash and one is lost, every time. With one register per field, neither is.
 - `test/checklist.sync.test.ts` reproduces the slow-clock problem for the checklist and shows that `syncChecklist` fixes it while a bare merge does not.
+- Network: each fault on its own (delay range, drops, duplicates, partitions), then over 100 random runs with every fault on at once. Each run repeats exactly for the same seed, the counts balance at every step (sent plus duplicated equals delivered, dropped, blocked and in flight), nothing arrives before it could, and nothing crosses a partition.
+- Digest: equal states give the same fingerprint however they were built, and over 6,000 random states no two different ones share a fingerprint.
+- Peer and cluster scenarios: convergence through 60% loss, every message delivered twice, delays from 1 to 500 ms, and all three together. The final state is exactly the state a clean network ends in, so faults change how long syncing takes and not the result. Further scenarios: both sides keeping their edits across a partition, a removal beating a concurrent edit, a device cut off for a long time, a link that keeps flapping, and devices whose clocks are minutes apart.
+- Cluster simulation: four devices with a randomly bad network (loss, duplicates, delay) and clocks off by up to a minute run a random schedule of edits, partitions and heals, over 200 seeds. After the network heals, every device must hold the same checklist and keep holding it. A separate check builds the expected list from a log of every edit, using none of the sync or merge code, and compares it with every device's list. Another confirms no device ever lacks an item that was added.
+- Traffic: a cluster whose devices agree sends no whole states however long it runs, including over the random bad networks above.
+- `test/cluster.naive.test.ts` shows why the design is needed. A simpler scheme that forwards each edit as "set this field to this value" and applies it on arrival, with no stamps, no merge and no re-sync, ends with devices agreeing on 1 of 100 runs over the bad network and 2 of 100 with only reordering and duplicates. It breaks even on a perfect network if two devices write the same field at the same instant, because each applies the other's value last. The real system agreed on all 100 runs in both cases.
 
 ## Run it
 
@@ -62,13 +72,17 @@ npm run typecheck
 - Items are listed in creation order. Two items created offline on different devices are ordered by their stamps (time, then counter, then device name), and there is no manual reordering yet.
 - The registers of removed items are never deleted, in the same way that tombstones are not.
 - A device whose clock is far in the future can push everyone's stamps forward. This is a known trade-off of hybrid clocks. Rejecting stamps that are too far ahead is planned.
-- Sync is currently state-based: replicas exchange whole states. Sending only changes comes later.
+- Sync is state-based: when two devices differ they exchange whole checklists, not changes. The digest check means agreeing devices send nothing but fingerprints, but a checklist that is large and slightly different still travels in full. Sending only the difference is not built.
+- A digest cannot say which device is ahead. If the device that says hello is the one with news, the other side still sends its (older) state first, so that exchange costs three messages instead of two.
+- The digest is a 53-bit non-cryptographic hash. If two different checklists ever collided, the devices would wrongly think they agree until one of them changed. For a pair the chance is about 1 in 9 quadrillion. It is a shortcut for saving bandwidth, not a security measure, and nothing here authenticates devices or messages.
+- The network is simulated. Messages are passed as objects in memory, so there is no wire format, real transport or retry timer yet, and the simulation does not model corrupted or forged messages. Partitions split devices into groups that cannot talk; it does not model one-way links.
+- Devices greet random peers, so how fast a change spreads is a matter of probability. In the tests it always converged, but there is no hard time bound.
 - Removals are kept as tombstones forever, so a set that is edited a lot keeps growing. Safe cleanup needs to know that every device has seen a removal, and that is not built yet.
 
 ## Roadmap
 
 - [x] Observed-remove set, so items can be added and removed without deleted items coming back
 - [x] Checklist document with one register per field
-- [ ] Sync over a simulated network with drops, reordering and partitions
+- [x] Sync over a simulated network with drops, reordering and partitions
 - [ ] Persistence
 - [ ] A small web UI
