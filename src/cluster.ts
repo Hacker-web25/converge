@@ -22,6 +22,12 @@ export interface ClusterOptions extends NetworkOptions {
  */
 export class Cluster {
   readonly network: SimNetwork<SyncMessage>;
+  /**
+   * How many messages the peers have put on the network, by kind. A `hello` is a
+   * few bytes; a `state` carries a whole checklist, so this shows how much sync
+   * traffic is real work.
+   */
+  readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0 };
   private readonly byId = new Map<NodeId, Peer>();
   private readonly nextHello = new Map<NodeId, number>();
   private readonly gossipEvery: number;
@@ -46,7 +52,10 @@ export class Cluster {
     for (const id of ids) {
       const skew = options.skews?.[id] ?? 0;
       const clock = new HybridClock(id, () => startWall + skew + this.network.now);
-      const peer = new Peer(id, clock, (to, message) => this.network.send(id, to, message));
+      const peer = new Peer(id, clock, (to, message) => {
+        this.sentByKind[message.kind]++;
+        this.network.send(id, to, message);
+      });
       this.byId.set(id, peer);
       this.network.register(id, (from, message) => peer.receive(from, message));
       // Stagger the first greetings so peers do not all speak at once.
