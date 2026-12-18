@@ -28,3 +28,32 @@ export function canonicalForm(state: ChecklistState): string {
     ]);
   return JSON.stringify({ adds, removed, fields });
 }
+
+/**
+ * A small, fast, non-cryptographic 53-bit hash of a string (cyrb53, public
+ * domain). It is plain JavaScript, so it behaves the same in Node and in a
+ * browser.
+ */
+function hash53(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/**
+ * A short fingerprint of a checklist state: 14 hex digits. Equal states always
+ * give the same digest. Different states give different digests except for a
+ * hash collision, which for 53 bits is about a 1 in 9 quadrillion chance for a
+ * given pair. The digest is only a hint that lets two devices skip sending
+ * their state when they already agree; it is not a security measure.
+ */
+export function digestOf(state: ChecklistState): string {
+  return hash53(canonicalForm(state)).toString(16).padStart(14, "0");
+}
