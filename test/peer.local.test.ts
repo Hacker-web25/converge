@@ -3,7 +3,7 @@ import { HybridClock } from "../src/clock";
 import { Peer } from "../src/peer";
 
 function makePeer(id = "phone", wall = 1_000): Peer {
-  return new Peer(id, new HybridClock(id, () => wall));
+  return new Peer(id, new HybridClock(id, () => wall), () => {});
 }
 
 describe("Peer local edits", () => {
