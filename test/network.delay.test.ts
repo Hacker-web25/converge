@@ -36,6 +36,11 @@ describe("SimNetwork delays", () => {
     expect(delays.size).toBeGreaterThan(30);
   });
 
+  it("reaches both ends of a narrow range and nothing outside it", () => {
+    const delays = new Set(sendBurst(300, 11, 3, 6).map((a) => a.arrivedAt));
+    expect(delays).toEqual(new Set([3, 4, 5, 6]));
+  });
+
   it("lets a later message overtake an earlier one", () => {
     const order = sendBurst(50, 3, 1, 100).map((a) => a.n);
     const sentOrder = [...order].sort((x, y) => x - y);
