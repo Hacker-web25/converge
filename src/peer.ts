@@ -6,6 +6,7 @@ import {
   restoreItem,
   setDone,
   setText,
+  syncChecklist,
   type ChecklistItem,
   type ChecklistState,
 } from "./checklist";
@@ -90,6 +91,16 @@ export class Peer {
       if (message.digest !== this.digest()) {
         this.send(from, { kind: "state", state: this.state, reply: true });
       }
+      return;
+    }
+
+    // A whole checklist: merge it in. Merging is safe to repeat and to do out of
+    // order, so a duplicated or late message does no harm.
+    const merged = syncChecklist(this.state, message.state, this.clock);
+    this.state = merged;
+    // Answer only if the sender asked and this device has something it lacks.
+    if (message.reply && digestOf(merged) !== digestOf(message.state)) {
+      this.send(from, { kind: "state", state: merged, reply: false });
     }
   }
 }
