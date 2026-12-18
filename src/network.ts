@@ -22,6 +22,8 @@ export interface NetworkStats {
   readonly dropped: number;
   /** Extra copies the network made. */
   readonly duplicated: number;
+  /** Messages lost because a partition separated sender and receiver. */
+  readonly blocked: number;
 }
 
 /** Called when a message reaches a node. */
@@ -57,7 +59,9 @@ export class SimNetwork<M> {
   private readonly maxDelay: number;
   private readonly dropRate: number;
   private readonly duplicateRate: number;
-  private counts = { sent: 0, delivered: 0, dropped: 0, duplicated: 0 };
+  private counts = { sent: 0, delivered: 0, dropped: 0, duplicated: 0, blocked: 0 };
+  /** Which group each listed node is in. Empty means no partition. */
+  private groupOf = new Map<NodeId, number>();
 
   constructor(
     private readonly random: () => number,
@@ -96,6 +100,33 @@ export class SimNetwork<M> {
     return this.inFlight.length;
   }
 
+  /**
+   * Split the network. Nodes in different groups cannot reach each other until
+   * `heal` is called; nodes not listed in any group stay together with each
+   * other. Replaces any earlier partition.
+   */
+  partition(groups: readonly (readonly NodeId[])[]): void {
+    const next = new Map<NodeId, number>();
+    groups.forEach((group, index) => {
+      for (const id of group) {
+        if (!this.handlers.has(id)) throw new Error(`unknown node: ${id}`);
+        if (next.has(id)) throw new Error(`node is in two groups: ${id}`);
+        next.set(id, index);
+      }
+    });
+    this.groupOf = next;
+  }
+
+  /** Remove the partition, so every node can reach every other again. */
+  heal(): void {
+    this.groupOf = new Map();
+  }
+
+  /** Can a message currently get from `a` to `b`? */
+  connected(a: NodeId, b: NodeId): boolean {
+    return (this.groupOf.get(a) ?? -1) === (this.groupOf.get(b) ?? -1);
+  }
+
   /** Connect a node. Messages sent to `id` go to `handler`. */
   register(id: NodeId, handler: Handler<M>): void {
     if (this.handlers.has(id)) throw new Error(`node already registered: ${id}`);
@@ -103,7 +134,8 @@ export class SimNetwork<M> {
   }
 
   /**
-   * Send a message. Unless the network loses it, it arrives after a random delay
+   * Send a message. A partition between the two nodes loses it. Otherwise, unless
+   * the network drops it, it arrives after a random delay
    * between `minDelay` and `maxDelay`. The network may also deliver it a second
    * time, with its own delay, so the copy can arrive before or after the first.
    */
@@ -111,6 +143,10 @@ export class SimNetwork<M> {
     if (!this.handlers.has(from)) throw new Error(`unknown node: ${from}`);
     if (!this.handlers.has(to)) throw new Error(`unknown node: ${to}`);
     this.counts.sent++;
+    if (!this.connected(from, to)) {
+      this.counts.blocked++;
+      return;
+    }
     if (this.random() < this.dropRate) {
       this.counts.dropped++;
       return;
@@ -156,6 +192,11 @@ export class SimNetwork<M> {
       if (!next || next.deliverAt > target) break;
       this.inFlight.shift();
       this.time = next.deliverAt;
+      if (!this.connected(next.from, next.to)) {
+        // A partition started while this message was on its way.
+        this.counts.blocked++;
+        continue;
+      }
       this.counts.delivered++;
       this.handlers.get(next.to)?.(next.from, next.message);
       delivered++;
