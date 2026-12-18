@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { SimNetwork } from "../src/network";
+import { mulberry32 } from "./helpers/prng";
 
 /** A network with nodes a, b and c that record what they receive. */
 function setup() {
-  const network = new SimNetwork<string>();
+  const network = new SimNetwork<string>(mulberry32(1));
   const received: Record<string, string[]> = { a: [], b: [], c: [] };
   for (const id of ["a", "b", "c"]) {
     network.register(id, (from, message) => received[id]?.push(`${from}:${message}`));
@@ -53,7 +54,7 @@ describe("SimNetwork basics", () => {
   });
 
   it("lets a handler reply, and delivers the reply later", () => {
-    const network = new SimNetwork<string>();
+    const network = new SimNetwork<string>(mulberry32(1));
     const log: string[] = [];
     network.register("a", (from, message) => log.push(`a got ${message} from ${from}`));
     network.register("b", (from, message) => {
@@ -68,7 +69,7 @@ describe("SimNetwork basics", () => {
   });
 
   it("delivers a whole ping-pong exchange inside one long advance", () => {
-    const network = new SimNetwork<number>();
+    const network = new SimNetwork<number>(mulberry32(1));
     const seen: number[] = [];
     network.register("a", (_from, n) => {
       seen.push(n);
