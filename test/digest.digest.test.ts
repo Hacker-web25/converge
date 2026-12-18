@@ -70,3 +70,27 @@ describe("digestOf", () => {
     expect(byDigest.size).toBeGreaterThan(4_000);
   });
 });
+
+describe("digestOf caching", () => {
+  it("gives the same digest for the same state object every time", () => {
+    const { state } = addItem(emptyChecklist(), clock("a"), "milk");
+    const first = digestOf(state);
+    for (let i = 0; i < 5; i++) expect(digestOf(state)).toBe(first);
+  });
+
+  it("still tells states apart when one was made from another", () => {
+    const { state, id } = addItem(emptyChecklist(), clock("a"), "milk");
+    const before = digestOf(state);
+    const edited = setText(state, clock("a", 2_000), id, "oat milk");
+    expect(digestOf(edited)).not.toBe(before);
+    // The original state is untouched, and so is its digest.
+    expect(digestOf(state)).toBe(before);
+  });
+
+  it("gives equal states that are different objects the same digest", () => {
+    const one = addItem(emptyChecklist(), clock("a"), "milk").state;
+    const two = addItem(emptyChecklist(), clock("a"), "milk").state;
+    expect(one).not.toBe(two);
+    expect(digestOf(one)).toBe(digestOf(two));
+  });
+});

@@ -55,5 +55,19 @@ function hash53(text: string): number {
  * their state when they already agree; it is not a security measure.
  */
 export function digestOf(state: ChecklistState): string {
-  return hash53(canonicalForm(state)).toString(16).padStart(14, "0");
+  const known = digests.get(state);
+  if (known !== undefined) return known;
+  const digest = hash53(canonicalForm(state)).toString(16).padStart(14, "0");
+  digests.set(state, digest);
+  return digest;
 }
+
+/**
+ * Digests already worked out, by state object. Checklist states are never
+ * changed once made (every edit and merge builds a new one), so a state object
+ * always has the same digest. A device digests the same state many times, for
+ * every greeting it sends and every message it checks, and a state it receives
+ * has usually been digested by the sender already. Entries disappear when the
+ * state object itself is no longer in use.
+ */
+const digests = new WeakMap<ChecklistState, string>();
