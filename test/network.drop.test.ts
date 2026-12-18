@@ -17,7 +17,7 @@ describe("SimNetwork drops", () => {
   it("loses nothing by default", () => {
     const { network, arrived } = run(500, 1, {});
     expect(arrived).toHaveLength(500);
-    expect(network.stats).toEqual({ sent: 500, delivered: 500, dropped: 0 });
+    expect(network.stats).toEqual({ sent: 500, delivered: 500, dropped: 0, duplicated: 0 });
   });
 
   it("loses nothing with a drop rate of 0", () => {
@@ -28,7 +28,7 @@ describe("SimNetwork drops", () => {
   it("loses everything with a drop rate of 1", () => {
     const { network, arrived } = run(500, 3, { dropRate: 1 });
     expect(arrived).toEqual([]);
-    expect(network.stats).toEqual({ sent: 500, delivered: 0, dropped: 500 });
+    expect(network.stats).toEqual({ sent: 500, delivered: 0, dropped: 500, duplicated: 0 });
   });
 
   it("loses about the requested share of messages", () => {

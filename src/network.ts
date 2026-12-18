@@ -8,6 +8,8 @@ export interface NetworkOptions {
   readonly maxDelay?: number;
   /** Chance from 0 to 1 that a message is silently lost. Default 0. */
   readonly dropRate?: number;
+  /** Chance from 0 to 1 that a message that was not lost arrives twice. Default 0. */
+  readonly duplicateRate?: number;
 }
 
 /** Running totals, handy for checking what the network did. */
@@ -18,6 +20,8 @@ export interface NetworkStats {
   readonly delivered: number;
   /** Messages the network lost. */
   readonly dropped: number;
+  /** Extra copies the network made. */
+  readonly duplicated: number;
 }
 
 /** Called when a message reaches a node. */
@@ -52,7 +56,8 @@ export class SimNetwork<M> {
   private readonly minDelay: number;
   private readonly maxDelay: number;
   private readonly dropRate: number;
-  private counts = { sent: 0, delivered: 0, dropped: 0 };
+  private readonly duplicateRate: number;
+  private counts = { sent: 0, delivered: 0, dropped: 0, duplicated: 0 };
 
   constructor(
     private readonly random: () => number,
@@ -69,6 +74,10 @@ export class SimNetwork<M> {
     this.dropRate = options.dropRate ?? 0;
     if (!(this.dropRate >= 0 && this.dropRate <= 1)) {
       throw new RangeError(`dropRate must be between 0 and 1, got ${this.dropRate}`);
+    }
+    this.duplicateRate = options.duplicateRate ?? 0;
+    if (!(this.duplicateRate >= 0 && this.duplicateRate <= 1)) {
+      throw new RangeError(`duplicateRate must be between 0 and 1, got ${this.duplicateRate}`);
     }
   }
 
@@ -95,7 +104,8 @@ export class SimNetwork<M> {
 
   /**
    * Send a message. Unless the network loses it, it arrives after a random delay
-   * between `minDelay` and `maxDelay`.
+   * between `minDelay` and `maxDelay`. The network may also deliver it a second
+   * time, with its own delay, so the copy can arrive before or after the first.
    */
   send(from: NodeId, to: NodeId, message: M): void {
     if (!this.handlers.has(from)) throw new Error(`unknown node: ${from}`);
@@ -105,6 +115,15 @@ export class SimNetwork<M> {
       this.counts.dropped++;
       return;
     }
+    this.schedule(from, to, message);
+    if (this.random() < this.duplicateRate) {
+      this.counts.duplicated++;
+      this.schedule(from, to, message);
+    }
+  }
+
+  /** Queue one copy of a message with a fresh random delay. */
+  private schedule(from: NodeId, to: NodeId, message: M): void {
     const delay = this.minDelay + Math.floor(this.random() * (this.maxDelay - this.minDelay + 1));
     this.enqueue({ seq: this.nextSeq++, deliverAt: this.time + delay, from, to, message });
   }
