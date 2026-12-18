@@ -83,6 +83,20 @@ describe("SimNetwork partitions", () => {
     expect(received.b).toEqual(["a:new"]);
   });
 
+  it("loses a message sent during a partition even when the partition ends before it was due", () => {
+    const { network, received } = setup({ minDelay: 50, maxDelay: 50 });
+    network.partition([["a"], ["b", "c", "d"]]);
+    network.send("a", "b", "sent while cut off");
+    // The network knows at once that it cannot get through: nothing is left in flight.
+    expect(network.stats.blocked).toBe(1);
+    expect(network.pending).toBe(0);
+    network.advance(10);
+    network.heal();
+    network.advance(1_000);
+    expect(received.b).toEqual([]);
+    expect(network.stats.delivered).toBe(0);
+  });
+
   it("heal makes every pair connected again", () => {
     const { network } = setup();
     network.partition([["a"], ["b"], ["c"], ["d"]]);
