@@ -51,6 +51,18 @@ describe("receiving a state", () => {
     expect(outbox).toEqual([]);
   });
 
+  it("does not answer a state that asked for no reply, even when it holds something the sender lacks", () => {
+    const { get, outbox } = linkedPeers({ phone: 1_000, laptop: 1_000 });
+    const phone = get("phone");
+    phone.add("milk");
+    get("laptop").add("eggs");
+    phone.receive("laptop", { kind: "state", state: get("laptop").state, reply: false });
+    // The phone now has both items and the laptop has only one, but a reply never
+    // triggers another reply: the next greeting will carry the news.
+    expect(phone.items().map((item) => item.text).sort()).toEqual(["eggs", "milk"]);
+    expect(outbox).toEqual([]);
+  });
+
   it("answers with the merged state when asked and it has something the sender lacks", () => {
     const { get, outbox } = linkedPeers({ phone: 1_000, laptop: 1_000 });
     const phone = get("phone");
