@@ -1,49 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { emptyChecklist, listItems } from "../src/checklist";
-import type { Hlc } from "../src/hlc";
-import {
-  settle,
-  simulateChecklist,
-  type ChecklistLog,
-  type WriteRecord,
-} from "./helpers/checklist-sim";
+import { settle, simulateChecklist } from "./helpers/checklist-sim";
+import { expectedItems, newestValue } from "./helpers/checklist-model";
 
 const SEEDS = 200;
-
-/** Is stamp `a` newer than stamp `b`? Written out here on purpose, apart from the library. */
-function newer(a: Hlc, b: Hlc): boolean {
-  if (a.wall !== b.wall) return a.wall > b.wall;
-  if (a.counter !== b.counter) return a.counter > b.counter;
-  return a.node > b.node;
-}
-
-/** The value of the newest write in a log, or undefined if there were none. */
-function newestValue<T>(writes: readonly WriteRecord<T>[] | undefined): T | undefined {
-  let best: WriteRecord<T> | undefined;
-  for (const write of writes ?? []) {
-    if (!best || newer(write.stamp, best.stamp)) best = write;
-  }
-  return best?.value;
-}
-
-/**
- * What the final checklist must contain, worked out from the log alone:
- * an item is present if some add of it was never covered by a removal, and
- * each field holds the newest write ever made to it.
- */
-function expectedItems(log: ChecklistLog) {
-  const present = new Set<string>();
-  for (const [tag, id] of log.adds) {
-    if (!log.covered.has(tag)) present.add(id);
-  }
-  return [...present]
-    .sort()
-    .map((id) => ({
-      id,
-      text: newestValue(log.texts.get(id)),
-      done: newestValue(log.dones.get(id)),
-    }));
-}
 
 describe("checklist against an independent model", () => {
   it(`the settled list matches the model built from the operation log, for ${SEEDS} seeds`, () => {
