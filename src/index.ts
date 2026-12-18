@@ -15,7 +15,9 @@ export {
   type ChecklistState,
   type ItemFields,
 } from "./checklist";
+export { Cluster, type ClusterOptions } from "./cluster";
 export { HybridClock, type WallClock } from "./clock";
+export { canonicalForm, digestOf } from "./digest";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 export {
@@ -25,6 +27,7 @@ export {
   type NetworkStats,
   type NodeId,
 } from "./network";
+export { Peer, type SendFn, type SyncMessage } from "./peer";
 export {
   addToSet,
   elements,

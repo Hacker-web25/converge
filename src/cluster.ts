@@ -79,6 +79,36 @@ export class Cluster {
     }
   }
 
+  /** Do all devices hold exactly the same checklist? */
+  converged(): boolean {
+    const [first, ...rest] = this.peers;
+    if (!first) return true;
+    const digest = first.digest();
+    return rest.every((peer) => peer.digest() === digest);
+  }
+
+  /**
+   * Run until every device holds the same checklist, for at most `maxMs`.
+   * Returns how many ms it took (0 if they already agreed), or undefined if they
+   * still disagreed when time ran out.
+   *
+   * Once all devices agree they stay in agreement: a message still on its way
+   * can only carry a state that every device already includes.
+   */
+  runUntilConverged(maxMs: number): number | undefined {
+    if (!Number.isInteger(maxMs) || maxMs < 0) {
+      throw new RangeError(`runUntilConverged needs a whole number of milliseconds, got ${maxMs}`);
+    }
+    let elapsed = 0;
+    while (!this.converged()) {
+      if (elapsed >= maxMs) return undefined;
+      const step = Math.min(this.tickMs, maxMs - elapsed);
+      this.run(step);
+      elapsed += step;
+    }
+    return elapsed;
+  }
+
   /** Each peer whose turn has come greets one random other peer, then waits a random while. */
   private greetIfDue(): void {
     for (const peer of this.byId.values()) {
