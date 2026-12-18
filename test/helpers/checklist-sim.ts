@@ -52,6 +52,30 @@ function record<T>(
   writes.set(id, list);
 }
 
+/**
+ * Work out what a local edit did by comparing the checklist before and after it,
+ * and add that to the log: new adds, newly covered tags and registers that were
+ * written. Call it around local edits only, never around a sync, because a sync
+ * brings in other devices' writes that are already logged.
+ */
+export function recordChange(
+  log: ChecklistLog,
+  before: ChecklistState,
+  after: ChecklistState,
+): void {
+  for (const [tag, id] of after.items.adds) {
+    if (!before.items.adds.has(tag)) log.adds.set(tag, id);
+  }
+  for (const tag of after.items.removed) {
+    if (!before.items.removed.has(tag)) log.covered.add(tag);
+  }
+  for (const [id, fields] of after.fields) {
+    const was = before.fields.get(id);
+    if (fields.text !== was?.text) record(log.texts, id, fields.text);
+    if (fields.done !== was?.done) record(log.dones, id, fields.done);
+  }
+}
+
 /** One device holding one checklist, syncing by state exchange. */
 export class ChecklistReplica {
   state: ChecklistState = emptyChecklist();
