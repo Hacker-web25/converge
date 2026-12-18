@@ -19,6 +19,13 @@ export { HybridClock, type WallClock } from "./clock";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 export {
+  SimNetwork,
+  type Handler,
+  type NetworkOptions,
+  type NetworkStats,
+  type NodeId,
+} from "./network";
+export {
   addToSet,
   elements,
   emptyOrSet,
