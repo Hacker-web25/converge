@@ -55,6 +55,22 @@ describe("canonicalForm", () => {
     expect(canonicalForm(rewritten)).not.toBe(canonicalForm(state));
   });
 
+  it("tells apart registers that differ only in their value, even when the stamps are equal", () => {
+    // The edit functions never produce this (every write gets a fresh stamp), but a
+    // state read back from storage could, and the form must not hide the difference.
+    const { state, id } = addItem(emptyChecklist(), clock("a"), "milk");
+    const item = state.fields.get(id);
+    if (!item) throw new Error("item missing");
+    const withFields = (fields: ChecklistState["fields"]): ChecklistState => ({
+      items: state.items,
+      fields,
+    });
+    const otherText = withFields(new Map([[id, { ...item, text: { ...item.text, value: "oat milk" } }]]));
+    const otherDone = withFields(new Map([[id, { ...item, done: { ...item.done, value: true } }]]));
+    const forms = new Set([canonicalForm(state), canonicalForm(otherText), canonicalForm(otherDone)]);
+    expect(forms.size).toBe(3);
+  });
+
   it("changes when an item is removed", () => {
     const { state, id } = addItem(emptyChecklist(), clock("a"), "milk");
     expect(canonicalForm(removeItem(state, id))).not.toBe(canonicalForm(state));
