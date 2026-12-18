@@ -18,6 +18,22 @@ describe("digestOf", () => {
     expect(digestOf(state)).toMatch(/^[0-9a-f]{14}$/);
   });
 
+  it("is always 14 hex digits that fit in 53 bits, however small or large the hash comes out", () => {
+    // About one hash in two is short enough to need zero padding, so over 300 states
+    // the padding path certainly runs; the check on `padded` below proves it did.
+    let padded = 0;
+    for (let i = 0; i < 300; i++) {
+      const { state } = addItem(emptyChecklist(), clock("a"), `item ${i}`);
+      const digest = digestOf(state);
+      expect(digest, `state ${i}`).toMatch(/^[0-9a-f]{14}$/);
+      // 2^53 is 0x20000000000000, so a 53-bit value starts with 0 or 1.
+      expect(["0", "1"], `state ${i}`).toContain(digest.charAt(0));
+      expect(Number.isSafeInteger(parseInt(digest, 16)), `state ${i}`).toBe(true);
+      if (digest.startsWith("0")) padded++;
+    }
+    expect(padded).toBeGreaterThan(50);
+  });
+
   it("gives the same digest every time for the same state", () => {
     const { state } = addItem(emptyChecklist(), clock("a"), "milk");
     expect(digestOf(state)).toBe(digestOf(state));
