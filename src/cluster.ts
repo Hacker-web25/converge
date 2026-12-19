@@ -1,6 +1,8 @@
 import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
 import { Peer, type SyncMessage } from "./peer";
+import { loadChecklist, saveChecklist } from "./persist";
+import type { Store } from "./store";
 
 export interface ClusterOptions extends NetworkOptions {
   /** On average, how often each peer greets a random other peer, in ms. Default 100. */
@@ -11,6 +13,12 @@ export interface ClusterOptions extends NetworkOptions {
   readonly startWall?: number;
   /** How far each device's wall clock is off, in ms (negative means behind). Default 0. */
   readonly skews?: Readonly<Record<NodeId, number>>;
+  /**
+   * Where each device keeps its copies, given its name. When this is set, every
+   * device saves its checklist to those stores after each change, starts from
+   * whatever they already hold, and can be `restart`ed. Called once per device.
+   */
+  readonly storage?: (id: NodeId) => readonly Store[];
 }
 
 /**
@@ -32,6 +40,9 @@ export class Cluster {
   private readonly nextHello = new Map<NodeId, number>();
   private readonly gossipEvery: number;
   private readonly tickMs: number;
+  private readonly startWall: number;
+  private readonly skews: Readonly<Record<NodeId, number>>;
+  private readonly stores = new Map<NodeId, readonly Store[]>();
 
   constructor(
     ids: readonly NodeId[],
@@ -48,19 +59,54 @@ export class Cluster {
     }
 
     this.network = new SimNetwork<SyncMessage>(random, options);
-    const startWall = options.startWall ?? 1_700_000_000_000;
+    this.startWall = options.startWall ?? 1_700_000_000_000;
+    this.skews = options.skews ?? {};
     for (const id of ids) {
-      const skew = options.skews?.[id] ?? 0;
-      const clock = new HybridClock(id, () => startWall + skew + this.network.now);
-      const peer = new Peer(id, clock, (to, message) => {
-        this.sentByKind[message.kind]++;
-        this.network.send(id, to, message);
-      });
-      this.byId.set(id, peer);
-      this.network.register(id, (from, message) => peer.receive(from, message));
+      if (options.storage) this.stores.set(id, options.storage(id));
+      this.byId.set(id, this.createPeer(id, 0));
+      // Look the peer up on every message, so a restarted device gets its mail.
+      this.network.register(id, (from, message) => this.peer(id).receive(from, message));
       // Stagger the first greetings so peers do not all speak at once.
       this.nextHello.set(id, Math.floor(random() * this.gossipEvery));
     }
+  }
+
+  /**
+   * Build a device: a clock that reads `wallOffset` ms off the cluster's time
+   * (on top of the device's own skew), and a peer that saves to the device's
+   * stores and starts from what they hold, if it has any.
+   */
+  private createPeer(id: NodeId, wallOffset: number): Peer {
+    const skew = this.skews[id] ?? 0;
+    const clock = new HybridClock(id, () => this.startWall + skew + wallOffset + this.network.now);
+    const send = (to: NodeId, message: SyncMessage) => {
+      this.sentByKind[message.kind]++;
+      this.network.send(id, to, message);
+    };
+    const copies = this.stores.get(id);
+    if (!copies) return new Peer(id, clock, send);
+    return new Peer(id, clock, send, {
+      state: loadChecklist(copies).state,
+      onChange: (state) => saveChecklist(copies, state),
+    });
+  }
+
+  /**
+   * Make a device crash and start again. Everything it held in memory is gone;
+   * it comes back with a new clock and the checklist it had saved. Since each
+   * change is saved before it takes effect, that is everything it held, including
+   * an edit it made but never got to send. `wallOffset` shifts the new clock
+   * (negative is behind), as when a device restarts with its clock reset.
+   * Messages already on their way to it are delivered to the new device.
+   *
+   * Needs the cluster to have been built with `storage`.
+   */
+  restart(id: NodeId, wallOffset = 0): Peer {
+    this.peer(id); // fail on an unknown device
+    if (!this.stores.has(id)) throw new Error("restart needs a cluster built with storage");
+    const revived = this.createPeer(id, wallOffset);
+    this.byId.set(id, revived);
+    return revived;
   }
 
   /** One device by name. */
