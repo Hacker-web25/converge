@@ -10,7 +10,8 @@ function clock(node: string, wall = 1_000): HybridClock {
 describe("encodeChecklist", () => {
   it("writes an empty checklist in the version 1 layout", () => {
     expect(encodeChecklist(emptyChecklist())).toBe(
-      '{"format":"converge-checklist","version":1,"adds":[],"removed":[],"fields":[]}',
+      '{"format":"converge-checklist","version":1,"adds":[],"removed":[],"fields":[],' +
+        '"digest":"11e3264a4cb97d"}',
     );
   });
 
@@ -24,7 +25,8 @@ describe("encodeChecklist", () => {
         '"adds":[["1000:3:phone","1000:0:phone"]],"removed":[],' +
         '"fields":[["1000:0:phone",{' +
         '"text":{"value":"milk","stamp":{"wall":1000,"counter":1,"node":"phone"}},' +
-        '"done":{"value":false,"stamp":{"wall":1000,"counter":2,"node":"phone"}}}]]}',
+        '"done":{"value":false,"stamp":{"wall":1000,"counter":2,"node":"phone"}}}]],' +
+        '"digest":"16f4080e67d2a0"}',
     );
   });
 

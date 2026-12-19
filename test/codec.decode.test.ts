@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { addItem, emptyChecklist, setDone } from "../src/checklist";
+import { addItem, emptyChecklist, setDone, type ChecklistState } from "../src/checklist";
 import { HybridClock } from "../src/clock";
 import { decodeChecklist, encodeChecklist } from "../src/codec";
 import { canonicalForm } from "../src/digest";
+import { emptyOrSet } from "../src/orset";
 
 function sample() {
   const clock = new HybridClock("phone", () => 5_000);
@@ -166,11 +167,12 @@ describe("decodeChecklist: stamps", () => {
   });
 
   it("accepts zero for the wall time and the counter", () => {
-    const text = damaged((doc) => {
-      doc.fields[0][1].text.stamp.wall = 0;
-      doc.fields[0][1].text.stamp.counter = 0;
-    });
-    expect(decodeChecklist(text).ok).toBe(true);
+    const stamp = { wall: 0, counter: 0, node: "a" };
+    const state: ChecklistState = {
+      items: emptyOrSet(),
+      fields: new Map([["x", { text: { value: "t", stamp }, done: { value: false, stamp } }]]),
+    };
+    expect(decodeChecklist(encodeChecklist(state)).ok).toBe(true);
   });
 });
 

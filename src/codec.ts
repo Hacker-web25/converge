@@ -1,4 +1,5 @@
 import type { ChecklistState, ItemFields } from "./checklist";
+import { digestOf } from "./digest";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
@@ -34,9 +35,14 @@ function encodeRegister<T>(register: LwwRegister<T>) {
  *   { "format": "converge-checklist", "version": 1,
  *     "adds":    [[tag, itemId], ...],
  *     "removed": [tag, ...],
- *     "fields":  [[itemId, { "text": register, "done": register }], ...] }
+ *     "fields":  [[itemId, { "text": register, "done": register }], ...],
+ *     "digest":  "14 hex digits" }
  *
- * where a register is `{ "value": ..., "stamp": { "wall", "counter", "node" } }`.
+ * where a register is `{ "value": ..., "stamp": { "wall", "counter", "node" } }`
+ * and `digest` is the fingerprint of the checklist (see `digestOf`). The digest
+ * lets a reader tell a copy that was damaged on disk from a good one. It is
+ * part of the format: changing `canonicalForm` or the hash behind it would make
+ * every stored copy look damaged, so it would need a new `version`.
  * Pairs are written as arrays, not as objects keyed by item id, so an id can
  * be any string at all, including `__proto__`.
  */
@@ -49,7 +55,8 @@ export function encodeChecklist(state: ChecklistState): string {
       id,
       { text: encodeRegister(item.text), done: encodeRegister(item.done) },
     ]);
-  return JSON.stringify({ format: FORMAT, version: VERSION, adds, removed, fields });
+  const digest = digestOf(state);
+  return JSON.stringify({ format: FORMAT, version: VERSION, adds, removed, fields, digest });
 }
 
 /** What `decodeChecklist` gives back: the checklist, or a reason the text is not one. */
@@ -153,7 +160,7 @@ function read(text: string): ChecklistState {
     return fail("$", `not valid JSON (${error instanceof Error ? error.message : "unreadable"})`);
   }
 
-  const doc = expectObject(parsed, "$", ["format", "version", "adds", "removed", "fields"]);
+  const doc = expectObject(parsed, "$", ["format", "version", "adds", "removed", "fields", "digest"]);
   if (doc.format !== FORMAT) fail("$.format", `must be "${FORMAT}"`);
   if (doc.version !== VERSION) {
     fail("$.version", `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}`);
@@ -200,7 +207,15 @@ function read(text: string): ChecklistState {
   }
 
   const items: OrSetState = { adds, removed };
-  return { items, fields };
+  const state: ChecklistState = { items, fields };
+
+  // Checked last, so a document with a visible fault is told apart from one that
+  // looks fine but no longer matches what was written (a flipped bit in a value).
+  const written = expectString(doc.digest, "$.digest");
+  if (digestOf(state) !== written) {
+    fail("$.digest", "does not match the content, so the copy is damaged");
+  }
+  return state;
 }
 
 /**

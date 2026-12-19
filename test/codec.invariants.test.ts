@@ -11,6 +11,7 @@ import {
 import { HybridClock } from "../src/clock";
 import { decodeChecklist, encodeChecklist } from "../src/codec";
 import { canonicalForm } from "../src/digest";
+import { emptyOrSet } from "../src/orset";
 
 // Hand-edited copies of a real document: plain untyped JSON on purpose.
 type Doc = any;
@@ -96,11 +97,8 @@ describe("decodeChecklist: things no sequence of edits can produce", () => {
   it("accepts registers whose item nothing adds any more", () => {
     // Registers outlive adds (they are kept so a removed item can come back), so
     // this is a state a later cleanup of old removals could legitimately leave.
-    const text = damaged((doc) => {
-      doc.adds = [];
-      doc.removed = [];
-    });
-    const result = decodeChecklist(text);
+    const outlived: ChecklistState = { items: emptyOrSet(), fields: sample().state.fields };
+    const result = decodeChecklist(encodeChecklist(outlived));
     expect(result.ok).toBe(true);
     if (result.ok) expect(listItems(result.state)).toEqual([]);
   });
