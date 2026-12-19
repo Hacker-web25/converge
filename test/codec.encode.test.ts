@@ -30,6 +30,18 @@ describe("encodeChecklist", () => {
     );
   });
 
+  it("sorts by code unit, so device names are ordered the same on every machine", () => {
+    // Both devices use the same time, so the tags differ only in the device name.
+    // By code unit "Zed" comes before "alpha"; a locale-aware sort would reverse them.
+    const state = mergeChecklists(
+      addItem(emptyChecklist(), clock("alpha"), "milk").state,
+      addItem(emptyChecklist(), clock("Zed"), "eggs").state,
+    );
+    const doc = JSON.parse(encodeChecklist(state));
+    expect(doc.adds.map(([tag]: [string]) => tag)).toEqual(["1000:3:Zed", "1000:3:alpha"]);
+    expect(doc.fields.map(([id]: [string]) => id)).toEqual(["1000:0:Zed", "1000:0:alpha"]);
+  });
+
   it("gives the same text for equal states however they were put together", () => {
     const phone = addItem(emptyChecklist(), clock("phone", 1_000), "milk").state;
     const laptop = addItem(emptyChecklist(), clock("laptop", 2_000), "eggs").state;
