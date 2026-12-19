@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { canonicalForm, digestOf, loadChecklist } from "../src/index";
 import { expectedItems, newestValue } from "./helpers/checklist-model";
 import { simulateCluster, type ClusterRun } from "./helpers/cluster-sim";
@@ -14,6 +14,12 @@ function runs(): ClusterRun[] {
 }
 
 describe("devices that crash, restart with a wrong clock and lose half-written saves", () => {
+  // The simulations take a while, so they are done here once, under a long
+  // timeout, and every test below can then be run on its own and stay quick.
+  beforeAll(() => {
+    runs();
+  }, SLOW_TEST_MS);
+
   it(
     `every device still ends up with the list the model says, for ${SEEDS} seeds`,
     () => {
