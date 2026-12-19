@@ -156,6 +156,55 @@ describe("Cluster restart", () => {
     expect(oldB.items()).toEqual([]); // the dead device hears nothing
   });
 
+  it("gives the new device a clock that is off by the offset it was given", () => {
+    const { storage } = memoryStorage();
+    const cluster = new Cluster(["a", "b"], mulberry32(14), {
+      storage,
+      startWall: 1_000_000,
+      skews: { a: 0, b: 0 },
+    });
+    cluster.run(500);
+    // Nothing is saved yet, so nothing holds the clock up and it reads what it was set to.
+    cluster.restart("a", -5 * MINUTE);
+    expect(cluster.peer("a").clock.tick().wall).toBe(1_000_000 + 500 - 5 * MINUTE);
+    cluster.restart("b", 5 * MINUTE);
+    expect(cluster.peer("b").clock.tick().wall).toBe(1_000_000 + 500 + 5 * MINUTE);
+    // And with no offset it keeps up with the cluster's time again.
+    cluster.restart("a");
+    expect(cluster.peer("a").clock.tick().wall).toBe(1_000_000 + 500);
+  });
+
+  it("keeps the device's own skew when it restarts", () => {
+    const { storage } = memoryStorage();
+    const cluster = new Cluster(["a", "b"], mulberry32(15), {
+      storage,
+      startWall: 1_000_000,
+      skews: { a: 7_000, b: -3_000 },
+    });
+    cluster.restart("a", 1_000);
+    expect(cluster.peer("a").clock.tick().wall).toBe(1_000_000 + 7_000 + 1_000);
+    cluster.restart("b", 1_000);
+    expect(cluster.peer("b").clock.tick().wall).toBe(1_000_000 - 3_000 + 1_000);
+  });
+
+  it("holds a clock that restarted behind at the newest stamp it saved, and no lower", () => {
+    const { storage } = memoryStorage();
+    const cluster = new Cluster(["a", "b"], mulberry32(16), {
+      storage,
+      startWall: 1_000_000,
+      skews: { a: 0, b: 0 },
+    });
+    cluster.run(2_000);
+    const milk = cluster.peer("a").add("milk");
+    cluster.peer("a").setText(milk, "oat milk");
+    const saved = cluster.peer("a").state.fields.get(milk)!.text.stamp;
+
+    cluster.restart("a", -10 * MINUTE); // its own clock reads ten minutes before its saved stamps
+    const next = cluster.peer("a").clock.tick();
+    expect(next.wall).toBe(saved.wall); // held up at the saved time, not at the clock's own
+    expect(next.counter).toBeGreaterThan(saved.counter);
+  });
+
   it("lets a device whose clock restarted far behind still make edits that win", () => {
     const { storage } = memoryStorage();
     const cluster = new Cluster(["a", "b"], mulberry32(11), { storage, gossipEvery: 20 });
