@@ -72,8 +72,76 @@ describe("saveChecklist", () => {
     expect(() => saveChecklist([], emptyChecklist())).toThrow(RangeError);
   });
 
-  it("does not read the copies", () => {
-    expect(() => saveChecklist([new BrokenStore(true, false)], emptyChecklist())).not.toThrow();
+  it("lets a store's read error through, and writes nothing", () => {
+    const broken = new BrokenStore(true, false);
+    const other = new BrokenStore();
+    expect(() => saveChecklist([other, broken], emptyChecklist())).toThrow("disk read error");
+    expect(other.writes).toBe(0);
+    expect(broken.writes).toBe(0);
+  });
+
+  describe("the order of the writes", () => {
+    const older = listWith("phone", 1_000, "milk");
+    const newer = listWith("phone", 1_000, "milk", "eggs");
+    const upToDate = (state = older) => new MemoryStore(encodeChecklist(state));
+    /** A store that remembers when it was written. */
+    function logged(inner: Store, name: string, order: string[]): Store {
+      return { read: () => inner.read(), write: (text) => (order.push(name), inner.write(text)) };
+    }
+
+    it("writes copies that are damaged or missing before copies that are up to date", () => {
+      const order: string[] = [];
+      saveChecklist(
+        [
+          logged(upToDate(), "good first", order),
+          logged(new MemoryStore("{ not a checklist"), "damaged second", order),
+          logged(new MemoryStore(), "missing third", order),
+          logged(upToDate(), "good fourth", order),
+        ],
+        newer,
+      );
+      expect(order).toEqual(["damaged second", "missing third", "good first", "good fourth"]);
+    });
+
+    it("writes a copy that is readable but behind before the copy that is up to date", () => {
+      const order: string[] = [];
+      saveChecklist(
+        [logged(upToDate(newer), "current", order), logged(upToDate(older), "behind", order)],
+        listWith("phone", 1_000, "milk", "eggs", "tea"),
+      );
+      expect(order).toEqual(["behind", "current"]);
+    });
+
+    it("keeps the order it was given among copies in the same state", () => {
+      const order: string[] = [];
+      saveChecklist(
+        [logged(upToDate(), "one", order), logged(upToDate(), "two", order), logged(upToDate(), "three", order)],
+        newer,
+      );
+      expect(order).toEqual(["one", "two", "three"]);
+    });
+
+    it("counts a copy with a flipped character as damaged", () => {
+      const order: string[] = [];
+      const flipped = encodeChecklist(older).replace("milk", "mink");
+      saveChecklist([logged(upToDate(), "good", order), logged(new MemoryStore(flipped), "flipped", order)], newer);
+      expect(order).toEqual(["flipped", "good"]);
+    });
+
+    it("leaves the up-to-date copy alone if replacing the other one fails", () => {
+      const current = upToDate(newer);
+      const before = current.read();
+      const failing: Store = {
+        read: () => encodeChecklist(older),
+        write: () => {
+          throw new Error("disk full");
+        },
+      };
+      expect(() => saveChecklist([current, failing], listWith("phone", 1_000, "milk", "eggs", "tea"))).toThrow(
+        "disk full",
+      );
+      expect(current.read()).toBe(before);
+    });
   });
 });
 

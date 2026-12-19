@@ -1,28 +1,62 @@
 import { emptyChecklist, mergeChecklists, type ChecklistState } from "./checklist";
 import { decodeChecklist, encodeChecklist } from "./codec";
+import { canonicalForm } from "./digest";
 import type { Store } from "./store";
 
 function needCopies(copies: readonly Store[]): void {
   if (copies.length === 0) throw new RangeError("at least one store is needed");
 }
 
+/** What a copy holds, if it holds a complete document that passes every check. */
+function readable(copy: Store): ChecklistState | undefined {
+  const text = copy.read();
+  if (text === undefined) return undefined;
+  const decoded = decodeChecklist(text);
+  return decoded.ok ? decoded.state : undefined;
+}
+
 /**
- * Save a checklist to every copy, one after the other, in the order given.
+ * Save a checklist to every copy, one after the other.
  *
  * A store can be cut short by a crash part way through a write, leaving a
  * half-written document. Writing the copies strictly one at a time means a
- * crash can only ever damage the copy being written; every other copy is
- * still a complete document, either the previous one or the new one. With two
- * copies there is therefore always at least one good copy to load.
+ * crash can only ever damage the copy being written, and the rule for the
+ * order is that a copy is only overwritten while another copy still holds
+ * everything the device has so far.
+ *
+ * That needs more than "write them in the same order every time". A crash can
+ * leave the second copy damaged, or old, and the first one good; if the next
+ * save began with the first copy again, a second crash would leave nothing
+ * that is both readable and up to date. So every save first looks at what each
+ * copy holds and works out what the device has: everything the readable copies
+ * hold together. Copies that are damaged, missing or behind are written first,
+ * since they have nothing to lose, and the copies that are up to date are left
+ * alone until those have been replaced. Copies in the same state keep the order
+ * they were given in. This reads and decodes every copy on each save.
  *
  * If a write fails, the error is rethrown at once and the remaining copies are
- * left alone. The failed copy may now be damaged, and writing the next one too
+ * left alone: the failed copy may now be damaged, and writing the next one too
  * would put two copies at risk at the same time.
+ *
+ * With a single copy there is nothing to protect it, and the very first save
+ * has no good copy either: a crash then can leave nothing readable, though
+ * there was nothing to lose.
  */
 export function saveChecklist(copies: readonly Store[], state: ChecklistState): void {
   needCopies(copies);
   const text = encodeChecklist(state);
-  for (const copy of copies) copy.write(text);
+  const held = copies.map(readable);
+  let newest = emptyChecklist();
+  for (const copy of held) if (copy) newest = mergeChecklists(newest, copy);
+  const target = canonicalForm(newest);
+
+  const upToDate: Store[] = [];
+  const behind: Store[] = [];
+  copies.forEach((copy, index) => {
+    const holds = held[index];
+    (holds && canonicalForm(holds) === target ? upToDate : behind).push(copy);
+  });
+  for (const copy of [...behind, ...upToDate]) copy.write(text);
 }
 
 /** What was found in one copy. */
