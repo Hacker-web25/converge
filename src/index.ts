@@ -28,7 +28,7 @@ export {
   type NetworkStats,
   type NodeId,
 } from "./network";
-export { Peer, type SendFn, type SyncMessage } from "./peer";
+export { Peer, type PeerOptions, type SendFn, type SyncMessage } from "./peer";
 export {
   loadChecklist,
   saveChecklist,

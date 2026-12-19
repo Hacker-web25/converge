@@ -1,6 +1,7 @@
 import {
   addItem,
   emptyChecklist,
+  latestStamp,
   listItems,
   removeItem,
   restoreItem,
@@ -29,6 +30,21 @@ export type SyncMessage =
 /** How a peer puts a message on the network. */
 export type SendFn = (to: NodeId, message: SyncMessage) => void;
 
+/** Optional settings for a `Peer`. */
+export interface PeerOptions {
+  /**
+   * A checklist to start from instead of an empty one, such as one loaded from
+   * storage after a restart.
+   *
+   * The device's clock is moved past every stamp in it. A restarted device has
+   * a new clock, and its wall time may be behind what it was (a clock that was
+   * reset, a flat battery). Without this, the first thing it added could get
+   * the same stamp as something it added before the restart, and two different
+   * items or values would share one identity.
+   */
+  readonly state?: ChecklistState;
+}
+
 /**
  * One device in the system: its copy of the checklist and its clock.
  *
@@ -44,7 +60,14 @@ export class Peer {
     readonly id: NodeId,
     readonly clock: HybridClock,
     private readonly send: SendFn,
-  ) {}
+    options: PeerOptions = {},
+  ) {
+    if (options.state) {
+      this.state = options.state;
+      const newest = latestStamp(options.state);
+      if (newest) clock.receive(newest);
+    }
+  }
 
   /** The items this device currently shows, oldest first. */
   items(): ChecklistItem[] {
