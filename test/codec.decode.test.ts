@@ -89,6 +89,18 @@ describe("decodeChecklist: the wrong shape in the right place", () => {
     expect(errorOf(damaged((doc) => (doc.adds = {})))).toBe("$.adds: must be an array");
   });
 
+  it("refuses an add that holds more than a tag and an item id", () => {
+    expect(errorOf(damaged((doc) => doc.adds[0].push("extra")))).toBe(
+      "$.adds[0]: must hold exactly two elements",
+    );
+  });
+
+  it("refuses an item with a third element after its registers", () => {
+    expect(errorOf(damaged((doc) => doc.fields[0].push("extra")))).toBe(
+      "$.fields[0]: must hold exactly two elements",
+    );
+  });
+
   it("refuses an add that is not a pair", () => {
     expect(errorOf(damaged((doc) => (doc.adds[0] = ["only-a-tag"])))).toBe(
       "$.adds[0]: must hold exactly two elements",

@@ -51,6 +51,22 @@ describe("decodeChecklist: tags", () => {
     );
   });
 
+  it.each([
+    ["a wall time of 2^53, which is written exactly but is not a safe integer", "9007199254740992:0:phone"],
+    ["a counter of 2^53", "1000:9007199254740992:phone"],
+  ])("refuses an add tag with %s", (_name, tag) => {
+    expect(errorOf(damaged((doc) => (doc.adds[0][0] = tag)))).toBe(
+      "$.adds[0][0]: is not a tag as this program writes them",
+    );
+  });
+
+  it("accepts the biggest safe wall time and counter in a tag", () => {
+    const biggest = `${Number.MAX_SAFE_INTEGER}:${Number.MAX_SAFE_INTEGER}:phone`;
+    const text = damaged((doc) => (doc.adds[0][0] = biggest));
+    // The digest no longer matches, but the tag itself must pass every check before that.
+    expect(errorOf(text)).toBe("$.digest: does not match the content, so the copy is damaged");
+  });
+
   it("accepts a node id with colons, spaces or nothing at all", () => {
     for (const node of ["a:b:c", "my phone", ""]) {
       const clock = new HybridClock(node, () => 5_000);
