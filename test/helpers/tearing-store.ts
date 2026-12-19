@@ -35,6 +35,11 @@ export class TearingStore implements Store {
     this.tear = { keep, mode };
   }
 
+  /** Forget a tear that was set but never got used, so a later write is not cut short. */
+  disarm(): void {
+    this.tear = undefined;
+  }
+
   read(): string | undefined {
     return this.text;
   }

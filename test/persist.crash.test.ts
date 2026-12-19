@@ -9,11 +9,12 @@ import {
   type ChecklistState,
 } from "../src/checklist";
 import { HybridClock } from "../src/clock";
-import { encodeChecklist } from "../src/codec";
+import { decodeChecklist, encodeChecklist } from "../src/codec";
 import { canonicalForm } from "../src/digest";
 import { loadChecklist, saveChecklist } from "../src/persist";
+import type { Store } from "../src/store";
 import { simulateChecklist } from "./helpers/checklist-sim";
-import { mulberry32, pick } from "./helpers/prng";
+import { mulberry32, pick, randomInt } from "./helpers/prng";
 import { Crash, TearingStore, type TearMode } from "./helpers/tearing-store";
 
 const SLOW_TEST_MS = 60_000;
@@ -197,4 +198,126 @@ describe("crash in the middle of the very first save", () => {
       expect(got === empty || got === newer, `${keep} of ${length}`).toBe(true);
     }
   });
+});
+
+/** Something that saves a checklist to every copy. */
+type Saver = (copies: readonly Store[], state: ChecklistState) => void;
+
+/** The first way to save: the same order every time. A crash always lands on the first copy first. */
+const inGivenOrder: Saver = (copies, state) => {
+  const text = encodeChecklist(state);
+  for (const copy of copies) copy.write(text);
+};
+
+/** The second: damaged or missing copies first, so a copy that is already bad is replaced before a good one is touched. */
+const damagedFirst: Saver = (copies, state) => {
+  const text = encodeChecklist(state);
+  const readable = (copy: Store) => {
+    const stored = copy.read();
+    return stored !== undefined && decodeChecklist(stored).ok;
+  };
+  for (const copy of [...copies.filter((c) => !readable(c)), ...copies.filter(readable)]) copy.write(text);
+};
+
+/** A series of checklists in which each one holds everything the one before it did. */
+function growingChain(seed: number, steps: number): ChecklistState[] {
+  const chain: ChecklistState[] = [];
+  let sofar = emptyChecklist();
+  for (const snapshot of simulateChecklist(seed, steps).snapshots) {
+    sofar = mergeChecklists(sofar, snapshot);
+    const last = chain.at(-1);
+    if (!last || canonicalForm(last) !== canonicalForm(sofar)) chain.push(sofar);
+  }
+  return chain;
+}
+
+interface Walk {
+  readonly crashes: number;
+  /** Times a restart came back with less than the device held before the save that crashed. */
+  readonly regressions: number;
+  /** Times nothing at all could be read back. */
+  readonly unreadable: number;
+}
+
+/**
+ * One device saving a growing checklist again and again, with a crash in the
+ * middle of about half of the saves. After a crash it restarts from whatever
+ * it can read, and nothing repairs the damage before the next save.
+ */
+function walk(save: Saver, seed: number): Walk {
+  const random = mulberry32(seed * 7 + 3);
+  const chain = growingChain(seed, 40);
+  const copies = [new TearingStore(), new TearingStore()];
+  saveChecklist(copies, chain[0] as ChecklistState); // one good save to start from
+  let held = chain[0] as ChecklistState;
+  let crashes = 0;
+  let regressions = 0;
+  let unreadable = 0;
+
+  for (const next of chain.slice(1)) {
+    if (random() < 0.5) {
+      const length = encodeChecklist(next).length;
+      pick(random, copies).tearNextWrite(randomInt(random, length + 1), pick(random, MODES));
+    }
+    try {
+      save(copies, next);
+      held = next;
+    } catch (error) {
+      if (!(error instanceof Crash)) throw error;
+      crashes++;
+      const loaded = loadChecklist(copies);
+      if (loaded.outcome === "unreadable") {
+        unreadable++;
+        break;
+      }
+      if (canonicalForm(mergeChecklists(loaded.state, held)) !== canonicalForm(loaded.state)) regressions++;
+      held = loaded.state;
+    }
+    for (const copy of copies) copy.disarm();
+  }
+  return { crashes, regressions, unreadable };
+}
+
+describe("crashes that follow each other, with nothing repairing the damage in between", () => {
+  const SEEDS = 300;
+  const totals = (save: Saver) => {
+    const sum = { crashes: 0, regressions: 0, unreadable: 0 };
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const result = walk(save, seed);
+      sum.crashes += result.crashes;
+      sum.regressions += result.regressions;
+      sum.unreadable += result.unreadable;
+    }
+    return sum;
+  };
+
+  it(
+    "never loses anything the device held, and always has something to read, with the real save",
+    () => {
+      const result = totals(saveChecklist);
+      expect(result.crashes).toBeGreaterThan(1_000);
+      expect(result.regressions).toBe(0);
+      expect(result.unreadable).toBe(0);
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    "does lose data when the copies are always written in the same order",
+    () => {
+      const result = totals(inGivenOrder);
+      expect(result.unreadable).toBeGreaterThan(0); // both copies damaged
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    "still loses data when only the damaged copies go first, because a copy can be readable but old",
+    () => {
+      const result = totals(damagedFirst);
+      expect(result.unreadable).toBe(0); // there is always something readable...
+      expect(result.regressions).toBeGreaterThan(0); // ...but it can be older than what the device held
+    },
+    SLOW_TEST_MS,
+  );
 });
