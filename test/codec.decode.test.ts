@@ -100,7 +100,9 @@ describe("decodeChecklist: the wrong shape in the right place", () => {
   });
 
   it("refuses a removal that is not a string", () => {
-    expect(errorOf(damaged((doc) => (doc.removed = ["1:0:a", 3])))).toBe("$.removed[1]: must be a string");
+    expect(errorOf(damaged((doc) => (doc.removed = [doc.adds[0][0], 3])))).toBe(
+      "$.removed[1]: must be a string",
+    );
   });
 
   it("refuses an item that is not a pair", () => {

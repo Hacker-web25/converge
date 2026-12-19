@@ -2,7 +2,7 @@ import type { ChecklistState, ItemFields } from "./checklist";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
-import type { OrSetState } from "./orset";
+import { parseTag, tagOf, type OrSetState } from "./orset";
 
 /** Names the kind of document, so a file of something else is not mistaken for a checklist. */
 export const FORMAT = "converge-checklist";
@@ -110,6 +110,20 @@ function expectPair(value: unknown, path: string): [unknown, unknown] {
   return [pair[0], pair[1]];
 }
 
+/**
+ * A tag exactly as `tagOf` writes it. Reading it back and writing it again must
+ * give the same text, which rules out leading zeros, numbers too big to hold
+ * exactly and anything else that is only almost a tag.
+ */
+function expectTag(value: unknown, path: string): string {
+  const tag = expectString(value, path);
+  const stamp = parseTag(tag);
+  if (!stamp || !Number.isSafeInteger(stamp.wall) || !Number.isSafeInteger(stamp.counter) || tagOf(stamp) !== tag) {
+    return fail(path, "is not a tag as this program writes them");
+  }
+  return tag;
+}
+
 function decodeStamp(value: unknown, path: string): Hlc {
   const stamp = expectObject(value, path, ["wall", "counter", "node"]);
   return {
@@ -147,25 +161,43 @@ function read(text: string): ChecklistState {
 
   const adds = new Map<string, string>();
   expectArray(doc.adds, "$.adds").forEach((entry, i) => {
-    const [tag, id] = expectPair(entry, `$.adds[${i}]`);
-    adds.set(expectString(tag, `$.adds[${i}][0]`), expectString(id, `$.adds[${i}][1]`));
+    const [tagValue, idValue] = expectPair(entry, `$.adds[${i}]`);
+    const tag = expectTag(tagValue, `$.adds[${i}][0]`);
+    const id = expectString(idValue, `$.adds[${i}][1]`);
+    if (adds.has(tag)) fail(`$.adds[${i}][0]`, "appears twice");
+    adds.set(tag, id);
   });
 
   const removed = new Set<string>();
-  expectArray(doc.removed, "$.removed").forEach((tag, i) => {
-    removed.add(expectString(tag, `$.removed[${i}]`));
+  expectArray(doc.removed, "$.removed").forEach((value, i) => {
+    const tag = expectTag(value, `$.removed[${i}]`);
+    if (removed.has(tag)) fail(`$.removed[${i}]`, "appears twice");
+    // A removal only covers adds its device had seen, so it can never name a tag
+    // that is not in the adds.
+    if (!adds.has(tag)) fail(`$.removed[${i}]`, "removes a tag that was never added");
+    removed.add(tag);
   });
 
   const fields = new Map<string, ItemFields>();
   expectArray(doc.fields, "$.fields").forEach((entry, i) => {
-    const [id, item] = expectPair(entry, `$.fields[${i}]`);
+    const [idValue, item] = expectPair(entry, `$.fields[${i}]`);
+    const id = expectString(idValue, `$.fields[${i}][0]`);
+    if (fields.has(id)) fail(`$.fields[${i}][0]`, "appears twice");
     const path = `$.fields[${i}][1]`;
     const registers = expectObject(item, path, ["text", "done"]);
-    fields.set(expectString(id, `$.fields[${i}][0]`), {
+    fields.set(id, {
       text: decodeRegister(registers.text, `${path}.text`, expectString),
       done: decodeRegister(registers.done, `${path}.done`, expectBoolean),
     });
   });
+
+  // An item can only be added together with its registers, so every add must
+  // have them. (The reverse need not hold: registers outlive their adds.)
+  let index = 0;
+  for (const id of adds.values()) {
+    if (!fields.has(id)) fail(`$.adds[${index}][1]`, "adds an item that has no registers");
+    index++;
+  }
 
   const items: OrSetState = { adds, removed };
   return { items, fields };
