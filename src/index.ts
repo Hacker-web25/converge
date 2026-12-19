@@ -17,6 +17,7 @@ export {
 } from "./checklist";
 export { Cluster, type ClusterOptions } from "./cluster";
 export { HybridClock, type WallClock } from "./clock";
+export { encodeChecklist } from "./codec";
 export { canonicalForm, digestOf } from "./digest";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";

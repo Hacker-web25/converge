@@ -1,9 +1,6 @@
 import type { ChecklistState } from "./checklist";
+import { byCode } from "./order";
 import { tagOf } from "./orset";
-
-function byCode(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 /**
  * A text form of a checklist state that is the same for equal states, however
