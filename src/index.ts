@@ -30,6 +30,14 @@ export {
 } from "./network";
 export { Peer, type SendFn, type SyncMessage } from "./peer";
 export {
+  loadChecklist,
+  saveChecklist,
+  type CopyReport,
+  type LoadOutcome,
+  type LoadResult,
+} from "./persist";
+export { MemoryStore, type Store } from "./store";
+export {
   addToSet,
   elements,
   emptyOrSet,
