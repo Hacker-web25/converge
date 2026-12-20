@@ -1,4 +1,168 @@
+/*
+ * converge: the demo page.
+ *
+ * Ledger-green paper with ruled lines, since this is a checklist. Each device
+ * has an ink of its own: ultramarine for the phone, marigold for the laptop.
+ * The thread between them takes both colours, and is the one thing on the page
+ * that moves or breaks: whole when the lists agree, running while they catch up,
+ * cut when a device is offline.
+ */
+
+:root {
+  color-scheme: light;
+  --ledger: #e4ede0;
+  --sheet: #fbfcf7;
+  --ink: #15212b;
+  --ink-soft: #4d5d58;
+  --rule: #c3d2bf;
+  --rule-strong: #86a089;
+  --phone: #2a44d4;
+  --laptop: #e3a008;
+  --alert: #a4281f;
+  --alert-wash: #fbe6e2;
+
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", P052, Georgia, serif;
+  --sans: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --gutter: 4.5rem;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  background: var(--ledger);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 100%;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
-  font-family: system-ui, sans-serif;
   margin: 0;
+}
+
+:focus-visible {
+  outline: 3px solid var(--phone);
+  outline-offset: 2px;
+}
+
+.app {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+}
+
+/* The title and what the page is for */
+
+.top h1 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: clamp(2.75rem, 7vw, 4.25rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.tagline {
+  max-width: 36rem;
+  margin: 1rem 0 0;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.sync {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 1.25rem 0 0;
+  font-weight: 600;
+}
+
+.sync::before {
+  content: "";
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: var(--ink-soft);
+}
+
+.sync[data-state="in-sync"]::before {
+  background: linear-gradient(90deg, var(--phone) 50%, var(--laptop) 50%);
+}
+
+.sync[data-state="syncing"]::before {
+  background: transparent;
+  border: 2px dashed var(--ink);
+}
+
+.sync[data-state="apart"]::before {
+  background: var(--sheet);
+  border: 2px solid var(--alert);
+}
+
+/* A sheet for each device */
+
+.devices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--gutter) minmax(0, 1fr);
+  margin-top: 2rem;
+}
+
+.device {
+  --hue: var(--ink);
+  position: relative;
+  padding: 1.25rem 1.25rem 1rem;
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-top: 0.375rem solid var(--hue);
+  border-radius: 2px;
+}
+
+.device[data-device="phone"] {
+  --hue: var(--phone);
+}
+
+.device[data-device="laptop"] {
+  --hue: var(--laptop);
+}
+
+.device > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.device h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.meta {
+  margin: 0.25rem 0 1rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.fingerprint {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+  color: var(--ink);
 }
