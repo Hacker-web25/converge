@@ -38,6 +38,8 @@ export interface DeviceView {
   readonly removed: ItemView[];
   /** Whether the device can reach the other one. */
   readonly online: boolean;
+  /** The first 8 hex digits of the fingerprint of everything the device holds: equal lists, equal digits. */
+  readonly digest: string;
 }
 
 /** Something that happened, and when: milliseconds of the devices' time since the page opened. */
@@ -48,6 +50,8 @@ export interface LogEntry {
 
 export interface PlaygroundView {
   readonly devices: DeviceView[];
+  /** Whether the devices hold exactly the same list, removed items and all. */
+  readonly inSync: boolean;
   /** What happened lately, newest first. */
   readonly log: LogEntry[];
   /**
@@ -56,6 +60,9 @@ export interface PlaygroundView {
    */
   readonly error: string | undefined;
 }
+
+/** How often, in the devices' time, `advance` looks whether they agree. */
+const AGREEMENT_CHECK_MS = 10;
 
 /** A tick that keeps failing to save gives up after this many messages, and goes on at the next tick. */
 const MAX_FAILED_SAVES_PER_ADVANCE = 1000;
@@ -144,6 +151,7 @@ export class Playground {
   private readonly offline = new Set<DeviceName>();
   private failure: { message: string; device: string | undefined } | undefined;
   private readonly entries: LogEntry[] = [];
+  private agreeing: boolean;
 
   constructor(private readonly options: PlaygroundOptions) {
     this.namespace = options.namespace ?? "converge";
@@ -154,6 +162,7 @@ export class Playground {
       startWall: (options.now ?? Date.now)(),
       storage: (device) => this.copiesOf(device),
     });
+    this.agreeing = this.cluster.converged();
     // A page that opens onto saved lists says so; one that opens onto nothing has nothing to say.
     for (const device of DEVICES) {
       const load = loadChecklist(this.copiesOf(device));
@@ -202,7 +211,15 @@ export class Playground {
   private worked(happened: string): true {
     this.failure = undefined;
     this.note(happened);
+    this.noteAgreement();
     return true;
+  }
+
+  /** Log the moment the devices come to hold the same list again. */
+  private noteAgreement(): void {
+    const agree = this.cluster.converged();
+    if (agree && !this.agreeing) this.note(`${DEVICES.join(" and ")} agree again`);
+    this.agreeing = agree;
   }
 
   /** Say what a device found in its saved copies. */
@@ -239,7 +256,9 @@ export class Playground {
         items: listItems(this.peer(name).state),
         removed: removedItems(this.peer(name).state),
         online: !this.offline.has(name),
+        digest: this.peer(name).digest().slice(0, 8),
       })),
+      inSync: this.cluster.converged(),
       log: [...this.entries].reverse(),
       error: this.failure?.message,
     };
@@ -386,9 +405,14 @@ export class Playground {
   advance(ms: number): void {
     const network = this.cluster.network;
     const target = network.now + Math.max(0, Math.round(ms));
-    // A failed save stops the clock at the message that caused it, so carry on from there.
-    for (let tries = 0; network.now < target && tries < MAX_FAILED_SAVES_PER_ADVANCE; tries++) {
-      this.attempt(() => this.cluster.run(target - network.now));
+    // Go a little at a time, so the log can say when the devices came to agree.
+    while (network.now < target) {
+      const until = Math.min(target, network.now + AGREEMENT_CHECK_MS);
+      // A failed save stops the clock at the message that caused it, so carry on from there.
+      for (let tries = 0; network.now < until && tries < MAX_FAILED_SAVES_PER_ADVANCE; tries++) {
+        this.attempt(() => this.cluster.run(until - network.now));
+      }
+      this.noteAgreement();
     }
   }
 

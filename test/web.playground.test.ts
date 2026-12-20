@@ -722,7 +722,8 @@ describe("Playground: the log", () => {
     app.add("phone", "milk");
     app.advance(2_000);
     app.add("laptop", "eggs");
-    expect(app.view().log.map((entry) => entry.time)).toEqual([2_000, 0]);
+    const added = app.view().log.filter((entry) => entry.text.includes("added"));
+    expect(added.map((entry) => entry.time)).toEqual([2_000, 0]);
   });
 
   it("cuts a long text short, in whole characters", () => {
@@ -826,5 +827,142 @@ describe("Playground: the log, on failures and loads", () => {
     storage.broken = new Error("SecurityError: access denied");
     app.restart("phone");
     expect(lines(app)).toEqual([expect.stringContaining("access denied")]);
+  });
+});
+
+describe("Playground: whether the devices agree", () => {
+  const lines = (app: Parameters<typeof texts>[0]) => app.view().log.map((entry) => entry.text);
+
+  it("agrees when both are empty", () => {
+    const { app } = playground();
+    expect(app.view().inSync).toBe(true);
+    const [phone, laptop] = app.view().devices;
+    expect(phone!.digest).toBe(laptop!.digest);
+  });
+
+  it("disagrees after an edit, until the other device has heard", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    const [phone, laptop] = app.view().devices;
+    expect(app.view().inSync).toBe(false);
+    expect(phone!.digest).not.toBe(laptop!.digest);
+    app.advance(5_000);
+    expect(app.view().inSync).toBe(true);
+    const [phoneAfter, laptopAfter] = app.view().devices;
+    expect(phoneAfter!.digest).toBe(laptopAfter!.digest);
+  });
+
+  it("gives an 8-digit hex digest", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    for (const device of app.view().devices) expect(device.digest).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it("changes a device's digest when its list changes", () => {
+    const { app } = playground();
+    const before = app.view().devices[0]!.digest;
+    const id = app.add("phone", "milk")!;
+    const added = app.view().devices[0]!.digest;
+    app.setDone("phone", id, true);
+    const ticked = app.view().devices[0]!.digest;
+    expect(new Set([before, added, ticked]).size).toBe(3);
+  });
+
+  it("logs the moment they agree again, to the 10 ms", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    let when: number | undefined;
+    for (let t = 10; t <= 5_000 && when === undefined; t += 10) {
+      app.advance(10);
+      if (app.view().inSync) when = t;
+    }
+    expect(when).toBeDefined();
+    const [agree, added] = app.view().log;
+    expect(agree).toEqual({ time: when, text: "phone and laptop agree again" });
+    expect(added!.text).toBe("phone added \u201cmilk\u201d");
+  });
+
+  it("logs the same moment however the time is advanced", () => {
+    const stepwise = playground(7);
+    stepwise.app.add("phone", "milk");
+    for (let t = 0; t < 5_000; t += 10) stepwise.app.advance(10);
+    const oneGo = playground(7);
+    oneGo.app.add("phone", "milk");
+    oneGo.app.advance(5_000);
+    expect(stepwise.app.view().log).toEqual(oneGo.app.view().log);
+  });
+
+  it("logs agreement once, not at every greeting", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.advance(20_000);
+    expect(lines(app).filter((line) => line.includes("agree again"))).toHaveLength(1);
+  });
+
+  it("does not log agreement for devices that never differed", () => {
+    const { app } = playground();
+    app.advance(5_000);
+    expect(lines(app)).toEqual([]);
+  });
+
+  it("does not call two lists the same only because their text is, and settles once they meet", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(5_000);
+    app.setOnline("laptop", false);
+    app.setText("phone", id, "oat milk");
+    expect(app.view().inSync).toBe(false);
+    app.setText("laptop", id, "oat milk"); // not the same stamp, so still not the same list
+    expect(app.view().inSync).toBe(false);
+    app.setOnline("laptop", true);
+    app.advance(5_000);
+    expect(app.view().inSync).toBe(true);
+  });
+
+  it("stays out of sync while a device is cut off, and logs agreement once it is back", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("phone", "milk");
+    app.advance(10_000);
+    expect(app.view().inSync).toBe(false);
+    expect(lines(app).some((line) => line.includes("agree again"))).toBe(false);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(app.view().inSync).toBe(true);
+    expect(lines(app)[0]).toBe("phone and laptop agree again");
+  });
+
+  it("logs agreement after a device that lost everything is filled in again", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.advance(5_000);
+    app.damageCopy("phone", 0);
+    app.damageCopy("phone", 1);
+    app.restart("phone");
+    expect(app.view().inSync).toBe(false);
+    app.advance(5_000);
+    expect(app.view().inSync).toBe(true);
+    expect(lines(app)[0]).toBe("phone and laptop agree again");
+  });
+
+  it("counts a removed item in the comparison", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(5_000);
+    app.setOnline("phone", false);
+    app.remove("phone", id);
+    expect(app.view().inSync).toBe(false);
+  });
+
+  it("starts out of sync when the two saved lists differ", () => {
+    const first = playground(1);
+    first.app.setOnline("laptop", false);
+    first.app.add("phone", "milk");
+    first.app.advance(5_000);
+    const reopened = playground(2, { storage: first.storage });
+    expect(reopened.app.view().inSync).toBe(false);
+    reopened.app.advance(5_000);
+    expect(reopened.app.view().inSync).toBe(true);
+    expect(reopened.app.view().log[0]!.text).toBe("phone and laptop agree again");
   });
 });
