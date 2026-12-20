@@ -270,3 +270,80 @@ describe("Playground: going offline", () => {
     expect(laptopTexts(app)).toEqual(["milk"]);
   });
 });
+
+describe("Playground: edits made while apart", () => {
+  function apart() {
+    const made = playground();
+    const id = made.app.add("phone", "milk")!;
+    made.app.advance(3_000);
+    made.app.setOnline("phone", false);
+    return { ...made, id };
+  }
+
+  function state(app: Parameters<typeof texts>[0], device: "phone" | "laptop") {
+    return app.view().devices.find((d) => d.name === device)!.items;
+  }
+
+  it("keeps both a text edit and a tick made on different devices", () => {
+    const { app, id } = apart();
+    app.setText("phone", id, "oat milk");
+    app.setDone("laptop", id, true);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    for (const device of ["phone", "laptop"] as const) {
+      expect(state(app, device)).toEqual([{ id, text: "oat milk", done: true }]);
+    }
+  });
+
+  it("settles the same item edited on both devices the same way on both", () => {
+    const { app, id } = apart();
+    app.setText("phone", id, "oat milk");
+    app.setText("laptop", id, "soy milk");
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    const phone = state(app, "phone")[0]!.text;
+    expect(["oat milk", "soy milk"]).toContain(phone);
+    expect(state(app, "laptop")[0]!.text).toBe(phone);
+  });
+
+  it("lets the edit made later win", () => {
+    const { app, id } = apart();
+    app.setText("phone", id, "oat milk");
+    app.advance(1_000); // the laptop's edit is the later one
+    app.setText("laptop", id, "soy milk");
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["soy milk"]);
+  });
+
+  it("removes an item on both devices if one removed it and the other did not touch it", () => {
+    const { app, id } = apart();
+    app.remove("phone", id);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual([]);
+  });
+
+  it("brings back the item when one device restored it while the other removed it", () => {
+    const { app, id } = apart();
+    app.remove("phone", id);
+    app.remove("laptop", id);
+    app.restore("laptop", id);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    expect(texts(app, "laptop")).toEqual(["milk"]);
+  });
+
+  it("keeps an item the phone removed when the laptop edits it, with the laptop's text", () => {
+    // Removal only covers the adds the phone had seen, and an edit is not an add:
+    // the item stays removed, but the new text is waiting for a restore.
+    const { app, id } = apart();
+    app.remove("phone", id);
+    app.setText("laptop", id, "oat milk");
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual([]);
+    expect(app.view().devices[0]!.removed.map((i) => i.text)).toEqual(["oat milk"]);
+  });
+});
