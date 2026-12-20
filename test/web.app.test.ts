@@ -196,3 +196,95 @@ describe("the page: going away", () => {
     expect(texts(app, "phone")).toEqual(["milk"]);
   });
 });
+
+describe("the page: restoring", () => {
+  it("brings a removed item back with its button", () => {
+    const { app, root } = page();
+    addOnPage(root, "phone", "milk");
+    click(rowOf(root, "phone", "milk").querySelector("[data-action=remove]")!);
+    click(card(root, "phone").querySelector("[data-action=restore]")!);
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    expect(listed(root, "phone")).toEqual(["milk"]);
+    expect(card(root, "phone").querySelector<HTMLElement>(".removed")!.hidden).toBe(true);
+  });
+
+  it("restores the item whose button it was", () => {
+    const { app, root } = page();
+    addOnPage(root, "phone", "milk");
+    addOnPage(root, "phone", "eggs");
+    click(rowOf(root, "phone", "milk").querySelector("[data-action=remove]")!);
+    click(rowOf(root, "phone", "eggs").querySelector("[data-action=remove]")!);
+    const buttons = [...card(root, "phone").querySelectorAll<HTMLElement>(".gone")];
+    const eggs = buttons.find((row) => row.querySelector(".text")!.textContent === "eggs")!;
+    click(eggs.querySelector("[data-action=restore]")!);
+    expect(texts(app, "phone")).toEqual(["eggs"]);
+  });
+});
+
+describe("the page: the online switch", () => {
+  function flip(root: HTMLElement, device: "phone" | "laptop", online: boolean): void {
+    const box = card(root, device).querySelector<HTMLInputElement>(".online")!;
+    box.checked = online;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  it("cuts a device off and brings it back", () => {
+    const { app, root, mounted } = page();
+    flip(root, "phone", false);
+    expect(app.view().devices[0]!.online).toBe(false);
+    expect(card(root, "phone").classList.contains("offline")).toBe(true);
+    addOnPage(root, "phone", "milk");
+    app.advance(5_000);
+    mounted.refresh();
+    expect(listed(root, "laptop")).toEqual([]);
+    flip(root, "phone", true);
+    app.advance(5_000);
+    mounted.refresh();
+    expect(listed(root, "laptop")).toEqual(["milk"]);
+    expect(card(root, "phone").classList.contains("offline")).toBe(false);
+  });
+
+  it("switches only the device whose switch it was", () => {
+    const { app, root } = page();
+    flip(root, "laptop", false);
+    expect(app.view().devices.map((d) => d.online)).toEqual([true, false]);
+  });
+});
+
+describe("the page: restart and damage", () => {
+  const button = (root: HTMLElement, device: "phone" | "laptop", action: string) =>
+    card(root, device).querySelector<HTMLElement>(`[data-action=${action}]`)!;
+
+  it("restarts a device and keeps its list", () => {
+    const { app, root } = page();
+    addOnPage(root, "phone", "milk");
+    click(button(root, "phone", "restart"));
+    expect(listed(root, "phone")).toEqual(["milk"]);
+    expect(app.view().log.map((e) => e.text)).toContain("phone restarted");
+  });
+
+  it("restarts with the clock the card says", () => {
+    const { app, root } = page();
+    const select = card(root, "laptop").querySelector<HTMLSelectElement>("[data-action=clock]")!;
+    select.value = "3600000";
+    click(button(root, "laptop", "restart"));
+    expect(app.view().log.map((e) => e.text)).toContain("laptop restarted, its clock 1 h behind");
+  });
+
+  it("restarts only the device whose button it was", () => {
+    const { app, root } = page();
+    click(button(root, "laptop", "restart"));
+    expect(app.view().log.map((e) => e.text).some((text) => text.startsWith("phone restarted"))).toBe(false);
+  });
+
+  it("damages a saved copy, and the next restart recovers from the other one", () => {
+    const { app, root } = page();
+    addOnPage(root, "phone", "milk");
+    click(button(root, "phone", "damage"));
+    click(button(root, "phone", "restart"));
+    expect(listed(root, "phone")).toEqual(["milk"]);
+    expect(app.view().log.map((e) => e.text)).toContain(
+      "phone loaded 1 item; one saved copy was damaged and the other was enough",
+    );
+  });
+});

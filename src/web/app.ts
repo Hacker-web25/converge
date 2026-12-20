@@ -75,7 +75,11 @@ export function mount(root: HTMLElement, playground: Playground): Mounted {
     (event) => {
       const input = event.target;
       if (!(input instanceof HTMLInputElement)) return;
-      if (input.dataset.action === "toggle") {
+      if (input.dataset.action === "online") {
+        const device = deviceOf(input);
+        if (device !== undefined) playground.setOnline(device, input.checked);
+        refresh();
+      } else if (input.dataset.action === "toggle") {
         const device = deviceOf(input);
         const id = itemOf(input);
         if (device !== undefined && id !== undefined) playground.setDone(device, id, input.checked);
@@ -111,10 +115,21 @@ export function mount(root: HTMLElement, playground: Playground): Mounted {
       if (!button) return;
       const device = deviceOf(button);
       const id = itemOf(button);
-      if (button.dataset.action === "remove" && device !== undefined && id !== undefined) {
+      const action = button.dataset.action;
+      if (device === undefined) return;
+      if (action === "remove" && id !== undefined) {
         playground.remove(device, id);
-        refresh();
+      } else if (action === "restore" && id !== undefined) {
+        playground.restore(device, id);
+      } else if (action === "restart") {
+        const clock = button.closest<HTMLElement>("[data-device]")?.querySelector<HTMLSelectElement>("[data-action=clock]");
+        playground.restart(device, Number(clock?.value ?? 0) || 0);
+      } else if (action === "damage") {
+        playground.damageCopy(device, 0);
+      } else {
+        return;
       }
+      refresh();
     },
     { signal },
   );
