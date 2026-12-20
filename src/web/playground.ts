@@ -77,9 +77,50 @@ export class Playground {
     return this.peer(device).add(clean);
   }
 
+  /**
+   * Change an item's text on one device. Returns whether anything changed: it
+   * does not when the text is empty, is what the item already says, or the item
+   * is not on that device's list (it was removed in the meantime).
+   */
+  setText(device: DeviceName, id: string, text: string): boolean {
+    const clean = text.trim();
+    const current = this.shown(device, id);
+    if (!current || clean === "" || clean === current.text) return false;
+    this.peer(device).setText(id, clean);
+    return true;
+  }
+
+  /** Tick or untick an item on one device. Returns whether anything changed. */
+  setDone(device: DeviceName, id: string, done: boolean): boolean {
+    const current = this.shown(device, id);
+    if (!current || current.done === done) return false;
+    this.peer(device).setDone(id, done);
+    return true;
+  }
+
+  /** Flip an item's ticked state on one device. Returns whether anything changed. */
+  toggle(device: DeviceName, id: string): boolean {
+    const current = this.shown(device, id);
+    return current ? this.setDone(device, id, !current.done) : false;
+  }
+
+  /** Remove an item from one device's list. Returns whether it was there. */
+  remove(device: DeviceName, id: string): boolean {
+    if (!this.shown(device, id)) return false;
+    this.peer(device).remove(id);
+    return true;
+  }
+
   /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */
   advance(ms: number): void {
     this.cluster.run(Math.max(0, Math.round(ms)));
+  }
+
+  /** The item as one device shows it, if it shows it. */
+  private shown(device: DeviceName, id: string): ItemView | undefined {
+    return this.peer(device)
+      .items()
+      .find((item) => item.id === id);
   }
 
   private peer(device: DeviceName): Peer {

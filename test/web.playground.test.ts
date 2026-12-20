@@ -64,3 +64,74 @@ describe("Playground", () => {
     expect(() => app.advance(12.7)).not.toThrow();
   });
 });
+
+describe("Playground: editing", () => {
+  it("changes an item's text on the device, then on the other one", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(3_000);
+    expect(app.setText("laptop", id, "oat milk")).toBe(true);
+    expect(texts(app, "laptop")).toEqual(["oat milk"]);
+    app.advance(3_000);
+    expect(texts(app, "phone")).toEqual(["oat milk"]);
+  });
+
+  it("ticks an item and unticks it again", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    expect(app.setDone("phone", id, true)).toBe(true);
+    expect(app.view().devices[0]!.items[0]!.done).toBe(true);
+    expect(app.setDone("phone", id, false)).toBe(true);
+    expect(app.view().devices[0]!.items[0]!.done).toBe(false);
+  });
+
+  it("flips an item with toggle", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.toggle("phone", id);
+    expect(app.view().devices[0]!.items[0]!.done).toBe(true);
+    app.toggle("phone", id);
+    expect(app.view().devices[0]!.items[0]!.done).toBe(false);
+  });
+
+  it("removes an item from one device, and then from the other", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(3_000);
+    expect(app.remove("laptop", id)).toBe(true);
+    expect(texts(app, "laptop")).toEqual([]);
+    app.advance(3_000);
+    expect(texts(app, "phone")).toEqual([]);
+  });
+
+  it("reports no change, and makes none, for text that is empty or already there", () => {
+    const { app, storage } = playground();
+    const id = app.add("phone", "milk")!;
+    const writes = storage.writes;
+    expect(app.setText("phone", id, "milk")).toBe(false);
+    expect(app.setText("phone", id, "  milk ")).toBe(false);
+    expect(app.setText("phone", id, "   ")).toBe(false);
+    expect(app.setDone("phone", id, false)).toBe(false);
+    expect(storage.writes).toBe(writes); // nothing was saved, so nothing was stamped
+    expect(texts(app, "phone")).toEqual(["milk"]);
+  });
+
+  it("ignores an edit to an item the device does not show", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(3_000);
+    app.remove("phone", id);
+    expect(app.setText("phone", id, "oat milk")).toBe(false);
+    expect(app.setDone("phone", id, true)).toBe(false);
+    expect(app.toggle("phone", id)).toBe(false);
+    expect(app.remove("phone", id)).toBe(false);
+    expect(app.setText("laptop", "no such item", "x")).toBe(false);
+  });
+
+  it("trims edited text", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setText("phone", id, "  oat milk  ");
+    expect(texts(app, "phone")).toEqual(["oat milk"]);
+  });
+});
