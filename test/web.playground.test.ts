@@ -347,3 +347,76 @@ describe("Playground: edits made while apart", () => {
     expect(app.view().devices[0]!.removed.map((i) => i.text)).toEqual(["oat milk"]);
   });
 });
+
+describe("Playground: restart", () => {
+  it("brings a device back with everything it had", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setDone("phone", id, true);
+    app.advance(3_000);
+    expect(app.restart("phone")).toBe("ok");
+    expect(app.view().devices[0]!.items).toEqual([{ id, text: "milk", done: true }]);
+  });
+
+  it("reports a first start as fresh", () => {
+    const { app } = playground();
+    expect(app.restart("phone")).toBe("fresh");
+    expect(texts(app, "phone")).toEqual([]);
+  });
+
+  it("keeps an edit that was never sent, and sends it once the device is back", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("phone", "milk");
+    app.restart("phone");
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual(["milk"]);
+  });
+
+  it("leaves the device offline if it was offline", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.restart("phone");
+    expect(app.view().devices[0]!.online).toBe(false);
+    app.add("laptop", "eggs");
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual([]);
+  });
+
+  it("lets a message that was on its way reach the new device", () => {
+    const { app } = playground();
+    app.add("laptop", "eggs");
+    app.restart("phone"); // before the message arrives
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["eggs"]);
+  });
+
+  it("makes an edit after a restart with the clock far behind win over the earlier one", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setText("phone", id, "whole milk");
+    app.advance(3_000);
+    app.restart("phone", 3_600_000); // an hour behind
+    app.setText("phone", id, "oat milk");
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["oat milk"]);
+    expect(texts(app, "laptop")).toEqual(["oat milk"]);
+  });
+
+  it("gives an item added after a restart with the clock behind an id of its own", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.restart("phone", 3_600_000);
+    app.add("phone", "eggs");
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual(["milk", "eggs"]);
+  });
+
+  it("refuses a negative or non-finite clock offset", () => {
+    const { app } = playground();
+    expect(() => app.restart("phone", -1)).toThrow(RangeError);
+    expect(() => app.restart("phone", Number.NaN)).toThrow(RangeError);
+  });
+});

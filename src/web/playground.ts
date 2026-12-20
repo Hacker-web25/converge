@@ -3,6 +3,7 @@ import { Cluster } from "../cluster";
 import type { NetworkOptions } from "../network";
 import { hasElement } from "../orset";
 import type { Peer } from "../peer";
+import { loadChecklist, type LoadOutcome } from "../persist";
 import { deviceCopies } from "./keys";
 import type { StorageLike } from "./storage-store";
 
@@ -163,6 +164,25 @@ export class Playground {
     const connected = DEVICES.filter((name) => !this.offline.has(name));
     const alone = DEVICES.filter((name) => this.offline.has(name)).map((name) => [name]);
     network.partition(connected.length > 0 ? [connected, ...alone] : alone);
+  }
+
+  /**
+   * Make a device crash and start again from what it saved. Everything it held
+   * in memory is gone, and so is any message it had not yet received... except
+   * that messages already on their way still reach the new device. Its clock
+   * comes back `clockBehindMs` behind where it was, as after a reset. Returns
+   * how loading went: `ok`, `recovered` (a copy was damaged and the other one
+   * was used), `fresh` (nothing was saved yet) or `unreadable` (nothing could be
+   * read, so the device starts empty and learns the list from the other device).
+   * The device stays online or offline as it was.
+   */
+  restart(device: DeviceName, clockBehindMs = 0): LoadOutcome {
+    if (!Number.isFinite(clockBehindMs) || clockBehindMs < 0) {
+      throw new RangeError(`clockBehindMs must be zero or more, got ${clockBehindMs}`);
+    }
+    const { outcome } = loadChecklist(deviceCopies(this.options.storage, this.namespace, device));
+    this.cluster.restart(device, -Math.round(clockBehindMs));
+    return outcome;
   }
 
   /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */
