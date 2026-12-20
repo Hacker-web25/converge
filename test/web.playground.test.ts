@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEVICES } from "../src/web/playground";
+import { DEVICES, MAX_TEXT_LENGTH } from "../src/web/playground";
 import { playground, texts } from "./helpers/playground";
 
 describe("Playground", () => {
@@ -488,5 +488,99 @@ describe("Playground: a damaged copy", () => {
     expect(() => app.damageCopy("phone", 2)).toThrow(RangeError);
     expect(() => app.damageCopy("phone", -1)).toThrow(RangeError);
     expect(() => app.damageCopy("phone", 0.5)).toThrow(RangeError);
+  });
+});
+
+describe("Playground: when storage fails", () => {
+  const error = (app: Parameters<typeof texts>[0]) => app.view().error;
+
+  it("starts without an error", () => {
+    const { app } = playground();
+    expect(error(app)).toBeUndefined();
+  });
+
+  it("does not add an item that could not be saved, and says why", () => {
+    const { app, storage } = playground();
+    storage.quota = 0;
+    expect(app.add("phone", "milk")).toBeUndefined();
+    expect(texts(app, "phone")).toEqual([]);
+    expect(error(app)).toContain("phone");
+    expect(error(app)).toContain("storage is full");
+  });
+
+  it("sends nothing that was not saved", () => {
+    const { app, storage } = playground();
+    storage.quota = 0;
+    app.add("phone", "milk");
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual([]);
+  });
+
+  it("keeps an item as it was when an edit could not be saved", () => {
+    const { app, storage } = playground();
+    const id = app.add("phone", "milk")!;
+    storage.quota = 1; // nothing more fits
+    expect(app.setText("phone", id, "oat milk")).toBe(false);
+    expect(app.setDone("phone", id, true)).toBe(false);
+    expect(app.remove("phone", id)).toBe(false);
+    expect(app.view().devices[0]!.items).toEqual([{ id, text: "milk", done: false }]);
+    expect(error(app)).toContain("storage is full");
+  });
+
+  it("clears the error when a later change works", () => {
+    const { app, storage } = playground();
+    storage.quota = 0;
+    app.add("phone", "milk");
+    storage.quota = Number.POSITIVE_INFINITY;
+    expect(app.add("phone", "milk")).toBeDefined();
+    expect(error(app)).toBeUndefined();
+  });
+
+  it("keeps the error through changes that do nothing", () => {
+    const { app, storage } = playground();
+    const id = app.add("phone", "milk")!;
+    storage.quota = 1;
+    app.setText("phone", id, "oat milk");
+    app.setText("phone", id, "milk"); // same text: nothing to do
+    app.add("phone", "   "); // nothing to add
+    expect(error(app)).toContain("storage is full");
+  });
+
+  it("reports storage that throws on every call", () => {
+    const { app, storage } = playground();
+    const id = app.add("phone", "milk")!;
+    storage.broken = new Error("SecurityError: access denied");
+    expect(app.add("phone", "eggs")).toBeUndefined();
+    expect(app.setDone("phone", id, true)).toBe(false);
+    expect(error(app)).toContain("access denied");
+  });
+
+  it("refuses text that is too long, without touching storage", () => {
+    const { app, storage } = playground();
+    const writes = storage.writes;
+    expect(app.add("phone", "x".repeat(MAX_TEXT_LENGTH + 1))).toBeUndefined();
+    expect(error(app)).toContain(String(MAX_TEXT_LENGTH));
+    expect(storage.writes).toBe(writes);
+    expect(app.add("phone", "x".repeat(MAX_TEXT_LENGTH))).toBeDefined();
+    expect(error(app)).toBeUndefined();
+  });
+
+  it("counts characters, not code units, so emoji do not use up the limit twice", () => {
+    const { app } = playground();
+    expect(app.add("phone", "🥛".repeat(MAX_TEXT_LENGTH))).toBeDefined();
+    expect(app.add("phone", "🥛".repeat(MAX_TEXT_LENGTH + 1))).toBeUndefined();
+  });
+
+  it("refuses an edit that makes the text too long", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    expect(app.setText("phone", id, "y".repeat(MAX_TEXT_LENGTH + 1))).toBe(false);
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    expect(error(app)).toContain(String(MAX_TEXT_LENGTH));
+  });
+
+  it("does not hide a failure that is not the storage's", () => {
+    const { app } = playground();
+    expect(() => app.restart("phone", -5)).toThrow(RangeError);
   });
 });

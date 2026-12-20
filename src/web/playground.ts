@@ -42,6 +42,56 @@ export interface DeviceView {
 
 export interface PlaygroundView {
   readonly devices: DeviceView[];
+  /**
+   * Why the last change did not happen, if it did not: the storage was full or
+   * unreadable, or the text was too long. Goes away when a later change works.
+   */
+  readonly error: string | undefined;
+}
+
+/** The longest item text, in characters. */
+export const MAX_TEXT_LENGTH = 200;
+
+/** A device's storage refused a read or a write. */
+class StorageFailure extends Error {
+  constructor(
+    readonly device: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "StorageFailure";
+  }
+}
+
+/** One device's view of the page's storage: failures carry the device's name, and writes that work are reported. */
+class DeviceStorage implements StorageLike {
+  constructor(
+    private readonly inner: StorageLike,
+    private readonly device: string,
+    private readonly saved: (device: string) => void,
+  ) {}
+
+  getItem(key: string): string | null {
+    return this.guard("read its saved copies", () => this.inner.getItem(key));
+  }
+
+  setItem(key: string, value: string): void {
+    this.guard("save", () => this.inner.setItem(key, value));
+    this.saved(this.device);
+  }
+
+  removeItem(key: string): void {
+    this.guard("save", () => this.inner.removeItem(key));
+  }
+
+  private guard<T>(doing: string, action: () => T): T {
+    try {
+      return action();
+    } catch (cause) {
+      const why = cause instanceof Error ? cause.message : String(cause);
+      throw new StorageFailure(this.device, `The ${this.device} could not ${doing} (${why}), so nothing changed there.`);
+    }
+  }
 }
 
 const DEFAULT_NETWORK: NetworkOptions = { minDelay: 150, maxDelay: 450 };
@@ -64,6 +114,7 @@ export class Playground {
   private readonly namespace: string;
   private readonly cluster: Cluster;
   private readonly offline = new Set<DeviceName>();
+  private failure: { message: string; device: string | undefined } | undefined;
 
   constructor(private readonly options: PlaygroundOptions) {
     this.namespace = options.namespace ?? "converge";
@@ -72,8 +123,42 @@ export class Playground {
       ...(options.network ?? DEFAULT_NETWORK),
       gossipEvery: 300,
       startWall: (options.now ?? Date.now)(),
-      storage: (device) => deviceCopies(options.storage, this.namespace, device),
+      storage: (device) => this.copiesOf(device),
     });
+  }
+
+  /** A device's saved copies, going through a wrapper that names the device when storage fails. */
+  private copiesOf(device: string) {
+    const storage = new DeviceStorage(this.options.storage, device, (saved) => {
+      // A write that works means whatever was wrong with this device's storage is over.
+      if (this.failure?.device === saved) this.failure = undefined;
+    });
+    return deviceCopies(storage, this.namespace, device);
+  }
+
+  /** Run something that touches storage. A storage failure is recorded and swallowed. */
+  private attempt<T>(action: () => T): T | undefined {
+    try {
+      return action();
+    } catch (error) {
+      if (!(error instanceof StorageFailure)) throw error;
+      this.failure = { message: error.message, device: error.device };
+      return undefined;
+    }
+  }
+
+  /** The text is too long for an item: say so, and report that nothing changed. */
+  private tooLong(text: string): boolean {
+    const length = [...text].length;
+    if (length <= MAX_TEXT_LENGTH) return false;
+    this.failure = { message: `An item can have at most ${MAX_TEXT_LENGTH} characters; this one has ${length}.`, device: undefined };
+    return true;
+  }
+
+  /** A change worked, so an earlier failure is old news. */
+  private worked(): true {
+    this.failure = undefined;
+    return true;
   }
 
   /** Everything a page needs to draw itself. */
@@ -85,14 +170,17 @@ export class Playground {
         removed: removedItems(this.peer(name).state),
         online: !this.offline.has(name),
       })),
+      error: this.failure?.message,
     };
   }
 
   /** Add an item on one device. Returns its id, or undefined if the text was empty. */
   add(device: DeviceName, text: string): string | undefined {
     const clean = text.trim();
-    if (clean === "") return undefined;
-    return this.peer(device).add(clean);
+    if (clean === "" || this.tooLong(clean)) return undefined;
+    const id = this.attempt(() => this.peer(device).add(clean));
+    if (id !== undefined) this.worked();
+    return id;
   }
 
   /**
@@ -103,17 +191,15 @@ export class Playground {
   setText(device: DeviceName, id: string, text: string): boolean {
     const clean = text.trim();
     const current = this.shown(device, id);
-    if (!current || clean === "" || clean === current.text) return false;
-    this.peer(device).setText(id, clean);
-    return true;
+    if (!current || clean === "" || clean === current.text || this.tooLong(clean)) return false;
+    return this.attempt(() => (this.peer(device).setText(id, clean), this.worked())) ?? false;
   }
 
   /** Tick or untick an item on one device. Returns whether anything changed. */
   setDone(device: DeviceName, id: string, done: boolean): boolean {
     const current = this.shown(device, id);
     if (!current || current.done === done) return false;
-    this.peer(device).setDone(id, done);
-    return true;
+    return this.attempt(() => (this.peer(device).setDone(id, done), this.worked())) ?? false;
   }
 
   /** Flip an item's ticked state on one device. Returns whether anything changed. */
@@ -125,8 +211,7 @@ export class Playground {
   /** Remove an item from one device's list. Returns whether it was there. */
   remove(device: DeviceName, id: string): boolean {
     if (!this.shown(device, id)) return false;
-    this.peer(device).remove(id);
-    return true;
+    return this.attempt(() => (this.peer(device).remove(id), this.worked())) ?? false;
   }
 
   /**
@@ -137,14 +222,13 @@ export class Playground {
   restore(device: DeviceName, id: string): boolean {
     const known = this.peer(device).state.fields.has(id);
     if (!known || this.shown(device, id)) return false;
-    this.peer(device).restore(id);
-    return true;
+    return this.attempt(() => (this.peer(device).restore(id), this.worked())) ?? false;
   }
 
   /**
    * Cut a device off from the other one, or reconnect it. While either device is
-   * offline no message gets through in either direction, and a message already
-   * on its way is lost; the devices catch up with each other once both are back.
+   * offline no message gets through in either direction, and one that arrives in
+   * that time is lost; the devices catch up with each other once both are back.
    * Returns whether anything changed.
    */
   setOnline(device: DeviceName, online: boolean): boolean {
