@@ -2,6 +2,14 @@ import { h } from "./dom";
 import { DEVICES, type DeviceName, type Playground } from "./playground";
 import { createDeviceCard, createErrorBar, createHeader, createLogPanel, type DeviceCard } from "./render";
 
+/** How often, in real milliseconds, the devices' time moves on and the page is drawn again. */
+export const TICK_MS = 100;
+
+export interface MountOptions {
+  /** Real milliseconds between ticks; the devices' time moves on by the same amount. Default 100. */
+  readonly tickMs?: number;
+}
+
 /** A page that is up and running. */
 export interface Mounted {
   /** Draw the playground as it is now. Called after every action; safe to call at any time. */
@@ -24,9 +32,12 @@ function itemOf(element: Element): string | undefined {
 /**
  * Put the playground on the page, inside `root`, and wire it up: what the user
  * does on the page goes to the playground, and the page is drawn again from what
- * the playground then holds. The page keeps no state of its own.
+ * the playground then holds. The page keeps no state of its own. Time passes for
+ * the devices as it does on the page, one tick at a time, so a change made on one
+ * device reaches the other while you watch.
  */
-export function mount(root: HTMLElement, playground: Playground): Mounted {
+export function mount(root: HTMLElement, playground: Playground, options: MountOptions = {}): Mounted {
+  const tickMs = options.tickMs ?? TICK_MS;
   const cards = new Map<DeviceName, DeviceCard>();
   for (const device of DEVICES) cards.set(device, createDeviceCard(device));
   const devices = h("main", { class: "devices" }, ...[...cards.values()].map((card) => card.element));
@@ -154,10 +165,16 @@ export function mount(root: HTMLElement, playground: Playground): Mounted {
     { signal },
   );
 
+  const timer = setInterval(() => {
+    playground.advance(tickMs);
+    refresh();
+  }, tickMs);
+
   refresh();
   return {
     refresh,
     unmount() {
+      clearInterval(timer);
       listening.abort();
       root.replaceChildren();
     },
