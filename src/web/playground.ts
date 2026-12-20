@@ -4,7 +4,7 @@ import type { NetworkOptions } from "../network";
 import { hasElement } from "../orset";
 import type { Peer } from "../peer";
 import { loadChecklist, type LoadOutcome, type LoadResult } from "../persist";
-import { COPIES, copyKey, deviceCopies } from "./keys";
+import { COPIES, copyKey, deviceCopies, forgetDevice } from "./keys";
 import type { StorageLike } from "./storage-store";
 
 /** The devices on the page. Two is enough to show a merge. */
@@ -147,7 +147,7 @@ function removedItems(state: ChecklistState): ItemView[] {
  */
 export class Playground {
   private readonly namespace: string;
-  private readonly cluster: Cluster;
+  private cluster: Cluster;
   private readonly offline = new Set<DeviceName>();
   private failure: { message: string; device: string | undefined } | undefined;
   private readonly entries: LogEntry[] = [];
@@ -155,19 +155,23 @@ export class Playground {
 
   constructor(private readonly options: PlaygroundOptions) {
     this.namespace = options.namespace ?? "converge";
-    const random = options.random ?? Math.random;
-    this.cluster = new Cluster(DEVICES, random, {
-      ...(options.network ?? DEFAULT_NETWORK),
-      gossipEvery: 300,
-      startWall: (options.now ?? Date.now)(),
-      storage: (device) => this.copiesOf(device),
-    });
+    this.cluster = this.build();
     this.agreeing = this.cluster.converged();
     // A page that opens onto saved lists says so; one that opens onto nothing has nothing to say.
     for (const device of DEVICES) {
       const load = loadChecklist(this.copiesOf(device));
       if (load.outcome !== "fresh") this.noteLoad(device, load);
     }
+  }
+
+  /** Both devices, each starting from whatever it has saved, with the network between them. */
+  private build(): Cluster {
+    return new Cluster(DEVICES, this.options.random ?? Math.random, {
+      ...(this.options.network ?? DEFAULT_NETWORK),
+      gossipEvery: 300,
+      startWall: (this.options.now ?? Date.now)(),
+      storage: (device) => this.copiesOf(device),
+    });
   }
 
   /** A device's saved copies, going through a wrapper that names the device when storage fails. */
@@ -394,6 +398,29 @@ export class Playground {
       storage.setItem(key, text ? text.slice(0, Math.max(1, Math.floor(text.length / 2))) : "{");
       this.note(`the ${device}'s saved copy ${copy + 1} was damaged`);
     });
+  }
+
+  /**
+   * Throw everything away: both devices' saved copies, their lists, the log, the
+   * error and the offline switches. The devices start again, empty and online,
+   * with their time back at zero. Only this playground's keys are deleted.
+   * Returns false, and changes nothing, if the storage refuses.
+   */
+  reset(): boolean {
+    const forgotten = this.attempt(() => {
+      for (const device of DEVICES) {
+        forgetDevice(new DeviceStorage(this.options.storage, device, () => {}), this.namespace, device);
+      }
+      return true;
+    });
+    if (!forgotten) return false;
+    this.offline.clear();
+    this.failure = undefined;
+    this.entries.length = 0;
+    this.cluster = this.build();
+    this.agreeing = this.cluster.converged();
+    this.note("everything was cleared, and both devices start empty");
+    return true;
   }
 
   /**

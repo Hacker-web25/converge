@@ -966,3 +966,94 @@ describe("Playground: whether the devices agree", () => {
     expect(reopened.app.view().log[0]!.text).toBe("phone and laptop agree again");
   });
 });
+
+describe("Playground: reset", () => {
+  it("empties both devices, the saved copies and the log", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    app.add("laptop", "eggs");
+    app.advance(5_000);
+    expect(app.reset()).toBe(true);
+    expect(texts(app, "phone")).toEqual([]);
+    expect(texts(app, "laptop")).toEqual([]);
+    expect(app.view().devices.every((d) => d.removed.length === 0)).toBe(true);
+    expect([...storage.items.keys()]).toEqual([]);
+    expect(app.view().log.map((entry) => entry.text)).toEqual(["everything was cleared, and both devices start empty"]);
+    expect(app.view().log[0]!.time).toBe(0);
+  });
+
+  it("brings both devices back online and clears the error", () => {
+    const { app, storage } = playground();
+    app.setOnline("phone", false);
+    storage.quota = 0;
+    app.add("laptop", "milk");
+    expect(app.view().error).toBeDefined();
+    storage.quota = Number.POSITIVE_INFINITY;
+    app.reset();
+    expect(app.view().devices.map((d) => d.online)).toEqual([true, true]);
+    expect(app.view().error).toBeUndefined();
+    app.add("phone", "milk");
+    app.advance(5_000);
+    expect(texts(app, "laptop")).toEqual(["milk"]); // the cut is gone
+  });
+
+  it("starts the devices' time over", () => {
+    const { app } = playground();
+    app.advance(5_000);
+    app.reset();
+    app.add("phone", "milk");
+    expect(app.view().log[0]!.time).toBe(0);
+  });
+
+  it("leaves nothing for a page that opens afterwards to find", () => {
+    const first = playground();
+    first.app.add("phone", "milk");
+    first.app.reset();
+    const reopened = playground(2, { storage: first.storage });
+    expect(texts(reopened.app, "phone")).toEqual([]);
+    expect(reopened.app.view().log).toEqual([]);
+  });
+
+  it("does not let a message sent before the reset reach the new devices", () => {
+    const { app } = playground();
+    app.add("phone", "milk"); // its message is on its way
+    app.reset();
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual([]);
+    expect(texts(app, "phone")).toEqual([]);
+  });
+
+  it("works again afterwards", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.reset();
+    app.add("laptop", "eggs");
+    app.advance(5_000);
+    expect(texts(app, "phone")).toEqual(["eggs"]);
+    expect(app.view().inSync).toBe(true);
+  });
+
+  it("deletes only its own keys", () => {
+    const shared = playground(1, { namespace: "one" });
+    const other = playground(2, { namespace: "two", storage: shared.storage });
+    shared.app.add("phone", "milk");
+    other.app.add("phone", "eggs");
+    shared.app.reset();
+    expect([...shared.storage.items.keys()].every((key) => key.startsWith("two:"))).toBe(true);
+    expect([...shared.storage.items.keys()].length).toBeGreaterThan(0);
+    const reopened = playground(3, { namespace: "two", storage: shared.storage });
+    expect(texts(reopened.app, "phone")).toEqual(["eggs"]);
+  });
+
+  it("changes nothing, and says why, if the storage refuses", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    storage.broken = new Error("SecurityError: access denied");
+    expect(app.reset()).toBe(false);
+    expect(app.view().error).toContain("access denied");
+    storage.broken = undefined;
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    expect(storage.items.size).toBeGreaterThan(0);
+    expect(app.view().log.some((entry) => entry.text.includes("access denied"))).toBe(true);
+  });
+});
