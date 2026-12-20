@@ -2,7 +2,9 @@
 
 An offline-first shared checklist built on CRDTs. Two devices edit the same list with no connection, sync later, and nobody's edit is lost.
 
-**Status:** the clock, the register, the item set, the checklist document, sync between devices over a simulated faulty network (loss, duplicates, reordering, partitions) and saving to storage that can crash mid-write are done and tested. A small web UI is next (see the roadmap).
+**Status:** the clock, the register, the item set, the checklist document, sync between devices over a simulated faulty network (loss, duplicates, reordering, partitions), saving to storage that can crash mid-write, and a small web page that shows all of it with two devices side by side are done and tested. Real sync between two browser tabs is next (see the roadmap).
+
+![The page with the laptop offline: both devices have edited the list and the thread between them is broken](docs/screenshot.png)
 
 ## The problem
 
@@ -78,6 +80,17 @@ npm test
 npm run typecheck
 ```
 
+To open the page:
+
+```sh
+npm run build   # writes web/dist/app.js
+# then open web/index.html in a browser (it works from disk)
+```
+
+or `npm run dev`, which rebuilds on every change and serves the page at http://localhost:8080.
+
+The two devices live in one page. Add items on either one, switch a device's "Online" switch off to cut it from the other, edit on both, and switch it back on to watch the thread between them reconnect. "Try a failure" restarts a device with its clock a minute, an hour or a day behind, or damages one of its two saved copies. Reloading the page keeps both lists, because each device saves to `localStorage`.
+
 ## Limits and design notes
 
 - Last-write-wins means that when two devices edit the same field at the same time, one edit is kept and the other is dropped. The choice is deterministic, but nothing is merged. Because each field has its own register, changing an item's text on one device and ticking it on another do not clash, but two edits to the same text do.
@@ -104,4 +117,5 @@ npm run typecheck
 - [x] Checklist document with one register per field
 - [x] Sync over a simulated network with drops, reordering and partitions
 - [x] Persistence: a strict versioned format, several copies, and recovery after crashes mid-save
-- [ ] A small web UI
+- [x] A small web UI: two devices side by side, with offline switches, restarts with a wrong clock and damaged copies
+- [ ] Real sync between two browser tabs, so each tab is one device (a `BroadcastChannel` transport behind the same `Peer`)
