@@ -35,6 +35,8 @@ export interface DeviceView {
   readonly items: ItemView[];
   /** Items removed here or elsewhere that can still be restored, oldest first. */
   readonly removed: ItemView[];
+  /** Whether the device can reach the other one. */
+  readonly online: boolean;
 }
 
 export interface PlaygroundView {
@@ -60,6 +62,7 @@ function removedItems(state: ChecklistState): ItemView[] {
 export class Playground {
   private readonly namespace: string;
   private readonly cluster: Cluster;
+  private readonly offline = new Set<DeviceName>();
 
   constructor(private readonly options: PlaygroundOptions) {
     this.namespace = options.namespace ?? "converge";
@@ -79,6 +82,7 @@ export class Playground {
         name,
         items: listItems(this.peer(name).state),
         removed: removedItems(this.peer(name).state),
+        online: !this.offline.has(name),
       })),
     };
   }
@@ -134,6 +138,31 @@ export class Playground {
     if (!known || this.shown(device, id)) return false;
     this.peer(device).restore(id);
     return true;
+  }
+
+  /**
+   * Cut a device off from the other one, or reconnect it. While either device is
+   * offline no message gets through in either direction, and a message already
+   * on its way is lost; the devices catch up with each other once both are back.
+   * Returns whether anything changed.
+   */
+  setOnline(device: DeviceName, online: boolean): boolean {
+    if (online === !this.offline.has(device)) return false;
+    if (online) this.offline.delete(device);
+    else this.offline.add(device);
+    this.applyReachability();
+    return true;
+  }
+
+  private applyReachability(): void {
+    const network = this.cluster.network;
+    if (this.offline.size === 0) {
+      network.heal();
+      return;
+    }
+    const connected = DEVICES.filter((name) => !this.offline.has(name));
+    const alone = DEVICES.filter((name) => this.offline.has(name)).map((name) => [name]);
+    network.partition(connected.length > 0 ? [connected, ...alone] : alone);
   }
 
   /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */

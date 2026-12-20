@@ -193,3 +193,80 @@ describe("Playground: removed items", () => {
     expect(removedTexts(app, "phone")).toEqual(["first", "second"]);
   });
 });
+
+describe("Playground: going offline", () => {
+  const laptopTexts = (app: Parameters<typeof texts>[0]) => texts(app, "laptop");
+
+  it("starts with both devices online", () => {
+    const { app } = playground();
+    expect(app.view().devices.map((d) => d.online)).toEqual([true, true]);
+  });
+
+  it("keeps an offline device's edits to itself, and still takes them", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("phone", "milk");
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["milk"]);
+    expect(laptopTexts(app)).toEqual([]);
+  });
+
+  it("catches up once the device is back", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("phone", "milk");
+    app.advance(10_000);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(laptopTexts(app)).toEqual(["milk"]);
+  });
+
+  it("holds the other device's edits back from an offline device", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("laptop", "eggs");
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual([]);
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["eggs"]);
+  });
+
+  it("reports whether the switch changed anything", () => {
+    const { app } = playground();
+    expect(app.setOnline("phone", true)).toBe(false);
+    expect(app.setOnline("phone", false)).toBe(true);
+    expect(app.setOnline("phone", false)).toBe(false);
+    expect(app.setOnline("phone", true)).toBe(true);
+  });
+
+  it("shows which device is offline", () => {
+    const { app } = playground();
+    app.setOnline("laptop", false);
+    expect(app.view().devices.map((d) => d.online)).toEqual([true, false]);
+  });
+
+  it("stays cut off while either device is offline, and reconnects only when both are back", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.setOnline("laptop", false);
+    app.add("phone", "milk");
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(laptopTexts(app)).toEqual([]); // the laptop is still offline
+    app.setOnline("laptop", true);
+    app.advance(10_000);
+    expect(laptopTexts(app)).toEqual(["milk"]);
+  });
+
+  it("loses a message that was on its way when the device went offline, then recovers", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.setOnline("laptop", false); // before anything could arrive
+    app.advance(10_000);
+    expect(laptopTexts(app)).toEqual([]);
+    app.setOnline("laptop", true);
+    app.advance(10_000);
+    expect(laptopTexts(app)).toEqual(["milk"]);
+  });
+});
