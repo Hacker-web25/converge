@@ -1,0 +1,88 @@
+import { listItems } from "../checklist";
+import { Cluster } from "../cluster";
+import type { NetworkOptions } from "../network";
+import type { Peer } from "../peer";
+import { deviceCopies } from "./keys";
+import type { StorageLike } from "./storage-store";
+
+/** The devices on the page. Two is enough to show a merge. */
+export const DEVICES = ["phone", "laptop"] as const;
+export type DeviceName = (typeof DEVICES)[number];
+
+export interface PlaygroundOptions {
+  /** Where the devices keep their copies: the page's localStorage, or a stand-in in a test. */
+  readonly storage: StorageLike;
+  /** Prefix for every key, so two playgrounds can share one storage. Default "converge". */
+  readonly namespace?: string;
+  /** Randomness for the network and the greetings. Default `Math.random`. */
+  readonly random?: () => number;
+  /** What the devices' clocks read when the page opens. Default `Date.now()`. */
+  readonly now?: () => number;
+  /** How slow and how unreliable the network between the devices is. Default: 150 to 450 ms, no loss. */
+  readonly network?: NetworkOptions;
+}
+
+export interface ItemView {
+  readonly id: string;
+  readonly text: string;
+  readonly done: boolean;
+}
+
+export interface DeviceView {
+  readonly name: DeviceName;
+  /** What the device shows: present items, oldest first. */
+  readonly items: ItemView[];
+}
+
+export interface PlaygroundView {
+  readonly devices: DeviceView[];
+}
+
+const DEFAULT_NETWORK: NetworkOptions = { minDelay: 150, maxDelay: 450 };
+
+/**
+ * Two devices that share a checklist, with everything a page needs to drive them:
+ * edits, taking a device offline, restarting it, and letting time pass. It knows
+ * nothing about the page itself, so all of it can be tested without a browser.
+ */
+export class Playground {
+  private readonly namespace: string;
+  private readonly cluster: Cluster;
+
+  constructor(private readonly options: PlaygroundOptions) {
+    this.namespace = options.namespace ?? "converge";
+    const random = options.random ?? Math.random;
+    this.cluster = new Cluster(DEVICES, random, {
+      ...(options.network ?? DEFAULT_NETWORK),
+      gossipEvery: 300,
+      startWall: (options.now ?? Date.now)(),
+      storage: (device) => deviceCopies(options.storage, this.namespace, device),
+    });
+  }
+
+  /** Everything a page needs to draw itself. */
+  view(): PlaygroundView {
+    return {
+      devices: DEVICES.map((name) => ({
+        name,
+        items: listItems(this.peer(name).state),
+      })),
+    };
+  }
+
+  /** Add an item on one device. Returns its id, or undefined if the text was empty. */
+  add(device: DeviceName, text: string): string | undefined {
+    const clean = text.trim();
+    if (clean === "") return undefined;
+    return this.peer(device).add(clean);
+  }
+
+  /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */
+  advance(ms: number): void {
+    this.cluster.run(Math.max(0, Math.round(ms)));
+  }
+
+  private peer(device: DeviceName): Peer {
+    return this.cluster.peer(device);
+  }
+}
