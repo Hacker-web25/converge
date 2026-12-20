@@ -1,6 +1,6 @@
 import { h } from "./dom";
 import { DEVICES, type DeviceName, type Playground } from "./playground";
-import { createDeviceCard, type DeviceCard } from "./render";
+import { createDeviceCard, createErrorBar, createHeader, createLogPanel, type DeviceCard } from "./render";
 
 /** A page that is up and running. */
 export interface Mounted {
@@ -30,12 +30,27 @@ export function mount(root: HTMLElement, playground: Playground): Mounted {
   const cards = new Map<DeviceName, DeviceCard>();
   for (const device of DEVICES) cards.set(device, createDeviceCard(device));
   const devices = h("main", { class: "devices" }, ...[...cards.values()].map((card) => card.element));
-  const app = h("div", { class: "app" }, devices);
+  const header = createHeader();
+  const errorBar = createErrorBar();
+  const log = createLogPanel();
+  const reset = h("button", { type: "button", "data-action": "reset" }, "Reset demo");
+  const app = h(
+    "div",
+    { class: "app" },
+    header.element,
+    errorBar.element,
+    devices,
+    log.element,
+    h("footer", { class: "bottom" }, reset),
+  );
   root.replaceChildren(app);
 
   function refresh(): void {
     const view = playground.view();
+    header.update(view);
+    errorBar.update(view);
     for (const device of view.devices) cards.get(device.name)?.update(device);
+    log.update(view);
   }
 
   /** Make an edit box say what the playground says, as after a change that did not happen. */
@@ -116,6 +131,11 @@ export function mount(root: HTMLElement, playground: Playground): Mounted {
       const device = deviceOf(button);
       const id = itemOf(button);
       const action = button.dataset.action;
+      if (action === "reset") {
+        playground.reset();
+        refresh();
+        return;
+      }
       if (device === undefined) return;
       if (action === "remove" && id !== undefined) {
         playground.remove(device, id);

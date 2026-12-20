@@ -10,7 +10,7 @@ afterEach(() => {
 describe("the page", () => {
   it("shows a phone and a laptop, both empty", () => {
     const { root } = page();
-    expect([...root.querySelectorAll("h2")].map((h) => h.textContent)).toEqual(["Phone", "Laptop"]);
+    expect([...root.querySelectorAll(".device h2")].map((h) => h.textContent)).toEqual(["Phone", "Laptop"]);
     expect(listed(root, "phone")).toEqual([]);
     expect(listed(root, "laptop")).toEqual([]);
   });
@@ -286,5 +286,63 @@ describe("the page: restart and damage", () => {
     expect(app.view().log.map((e) => e.text)).toContain(
       "phone loaded 1 item; one saved copy was damaged and the other was enough",
     );
+  });
+});
+
+describe("the page: what it says", () => {
+  it("says in sync at first, then syncing, then in sync again", () => {
+    const { app, root, mounted } = page();
+    const status = () => root.querySelector<HTMLElement>(".sync")!.dataset.state;
+    expect(status()).toBe("in-sync");
+    addOnPage(root, "phone", "milk");
+    expect(status()).toBe("syncing");
+    app.advance(5_000);
+    mounted.refresh();
+    expect(status()).toBe("in-sync");
+  });
+
+  it("shows why a change did not happen, and takes it away once one works", () => {
+    const { root, storage } = page();
+    const bar = root.querySelector<HTMLElement>(".error")!;
+    expect(bar.hidden).toBe(true);
+    storage.quota = 0;
+    addOnPage(root, "phone", "milk");
+    expect(bar.hidden).toBe(false);
+    expect(bar.textContent).toContain("storage is full");
+    storage.quota = Number.POSITIVE_INFINITY;
+    addOnPage(root, "phone", "milk");
+    expect(bar.hidden).toBe(true);
+  });
+
+  it("logs what the user did, newest first", () => {
+    const { root } = page();
+    addOnPage(root, "phone", "milk");
+    addOnPage(root, "laptop", "eggs");
+    const lines = [...root.querySelectorAll(".log li span")].map((span) => span.textContent);
+    expect(lines).toEqual(["laptop added \u201ceggs\u201d", "phone added \u201cmilk\u201d"]);
+  });
+});
+
+describe("the page: reset", () => {
+  it("empties both devices and the log", () => {
+    const { root, storage } = page();
+    addOnPage(root, "phone", "milk");
+    addOnPage(root, "laptop", "eggs");
+    click(root.querySelector("[data-action=reset]")!);
+    expect(listed(root, "phone")).toEqual([]);
+    expect(listed(root, "laptop")).toEqual([]);
+    expect([...storage.items.keys()]).toEqual([]);
+    expect([...root.querySelectorAll(".log li span")].map((s) => s.textContent)).toEqual([
+      "everything was cleared, and both devices start empty",
+    ]);
+  });
+
+  it("says why if the storage refuses, and keeps the lists", () => {
+    const { root, storage } = page();
+    addOnPage(root, "phone", "milk");
+    storage.broken = new Error("SecurityError: access denied");
+    click(root.querySelector("[data-action=reset]")!);
+    expect(listed(root, "phone")).toEqual(["milk"]);
+    expect(root.querySelector<HTMLElement>(".error")!.textContent).toContain("access denied");
   });
 });

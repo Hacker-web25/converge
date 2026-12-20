@@ -1,5 +1,5 @@
 import { h, setAttr, setText } from "./dom";
-import { MAX_TEXT_LENGTH, type DeviceName, type DeviceView, type ItemView } from "./playground";
+import { MAX_TEXT_LENGTH, type DeviceName, type DeviceView, type ItemView, type PlaygroundView } from "./playground";
 
 /** One thing in a list, found again by its id from one update to the next. */
 interface Keyed {
@@ -174,6 +174,86 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
       reconcile(gone, goneRows, view.removed, removedRow, updateRemovedRow);
       setAttr(goneBox, "hidden", view.removed.length === 0);
       setText(goneTitle, `Recently removed (${view.removed.length})`);
+    },
+  };
+}
+
+/** A part of the page that is drawn from the whole playground. */
+export interface Panel {
+  readonly element: HTMLElement;
+  update(view: PlaygroundView): void;
+}
+
+/** What the page says about whether the devices agree. */
+export function syncMessage(view: PlaygroundView): { state: "in-sync" | "syncing" | "apart"; text: string } {
+  if (view.inSync) return { state: "in-sync", text: "In sync \u2014 both devices hold the same list" };
+  if (view.devices.some((device) => !device.online)) {
+    return { state: "apart", text: "Out of sync \u2014 a device is offline, so the lists differ" };
+  }
+  return { state: "syncing", text: "Syncing \u2014 the lists differ for now" };
+}
+
+/** The title, a line about what this is, and whether the devices agree. */
+export function createHeader(): Panel {
+  const status = h("p", { class: "sync", role: "status" });
+  const element = h(
+    "header",
+    { class: "top" },
+    h("h1", {}, "converge"),
+    h(
+      "p",
+      { class: "tagline" },
+      "One checklist on two devices. Edit on either, cut one off, crash it, break its saved copy \u2014 they still end up with the same list, and no edit is lost.",
+    ),
+    status,
+  );
+  return {
+    element,
+    update(view) {
+      const { state, text } = syncMessage(view);
+      setAttr(status, "data-state", state);
+      setText(status, text);
+    },
+  };
+}
+
+/** Why the last change did not happen, shown only while there is a reason. */
+export function createErrorBar(): Panel {
+  const element = h("p", { class: "error", role: "alert", hidden: true });
+  return {
+    element,
+    update(view) {
+      setAttr(element, "hidden", view.error === undefined);
+      setText(element, view.error ?? "");
+    },
+  };
+}
+
+/** A time since the page opened, as m:ss.s. */
+export function clockTime(ms: number): string {
+  const tenths = Math.floor(ms / 100);
+  const seconds = Math.floor(tenths / 10) % 60;
+  const minutes = Math.floor(tenths / 600);
+  return `${minutes}:${String(seconds).padStart(2, "0")}.${tenths % 10}`;
+}
+
+/** What happened lately, newest first. */
+export function createLogPanel(): Panel {
+  const entries = h("ol", { class: "entries", "aria-label": "What happened" });
+  const empty = h("p", { class: "empty" }, "Nothing has happened yet.");
+  const element = h("section", { class: "log" }, h("h2", {}, "What happened"), empty, entries);
+  let drawn = "";
+  return {
+    element,
+    update(view) {
+      setAttr(empty, "hidden", view.log.length > 0);
+      // The log has nothing to type into, so it is simply drawn again when it changes.
+      const signature = view.log.map((entry) => `${entry.time} ${entry.text}`).join("\n");
+      if (signature === drawn) return;
+      drawn = signature;
+      entries.replaceChildren(
+        ...view.log.map((entry) => h("li", {}, h("time", {}, clockTime(entry.time)), h("span", {}, entry.text))),
+      );
     },
   };
 }

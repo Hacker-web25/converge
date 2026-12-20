@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_TEXT_LENGTH } from "../src/web/playground";
-import { CLOCK_CHOICES, createDeviceCard, titleCase } from "../src/web/render";
-import { deviceView, item } from "./helpers/views";
+import {
+  CLOCK_CHOICES,
+  clockTime,
+  createDeviceCard,
+  createErrorBar,
+  createHeader,
+  createLogPanel,
+  syncMessage,
+  titleCase,
+} from "../src/web/render";
+import { deviceView, item, playgroundView } from "./helpers/views";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -257,5 +266,131 @@ describe("a device card, for removed items", () => {
     made.update(deviceView({ items: [item("a", "milk")], removed: [] }));
     expect(made.element.querySelectorAll(".gone")).toHaveLength(0);
     expect(textsOf(made.element)).toEqual(["milk"]);
+  });
+});
+
+describe("what the page says about syncing", () => {
+  it("says in sync when the devices agree", () => {
+    expect(syncMessage(playgroundView({ inSync: true })).state).toBe("in-sync");
+  });
+
+  it("says syncing when they differ and both can talk", () => {
+    expect(syncMessage(playgroundView({ inSync: false })).state).toBe("syncing");
+  });
+
+  it("says apart, and why, when they differ and one is offline", () => {
+    const view = playgroundView({
+      inSync: false,
+      devices: [deviceView({ name: "phone", online: false }), deviceView({ name: "laptop" })],
+    });
+    const { state, text } = syncMessage(view);
+    expect(state).toBe("apart");
+    expect(text).toContain("offline");
+  });
+
+  it("still says in sync when devices agree while one is offline", () => {
+    const view = playgroundView({
+      inSync: true,
+      devices: [deviceView({ name: "phone", online: false }), deviceView({ name: "laptop" })],
+    });
+    expect(syncMessage(view).state).toBe("in-sync");
+  });
+});
+
+describe("the header", () => {
+  it("shows the title and the sync status", () => {
+    const header = createHeader();
+    header.update(playgroundView({ inSync: false }));
+    expect(header.element.querySelector("h1")!.textContent).toBe("converge");
+    const status = header.element.querySelector<HTMLElement>(".sync")!;
+    expect(status.dataset.state).toBe("syncing");
+    expect(status.textContent).toContain("Syncing");
+    header.update(playgroundView({ inSync: true }));
+    expect(status.dataset.state).toBe("in-sync");
+    expect(status.textContent).toContain("In sync");
+  });
+
+  it("announces changes politely", () => {
+    expect(createHeader().element.querySelector(".sync")!.getAttribute("role")).toBe("status");
+  });
+});
+
+describe("the error bar", () => {
+  it("is hidden until there is an error, then says it, then hides again", () => {
+    const bar = createErrorBar();
+    bar.update(playgroundView());
+    expect(bar.element.hidden).toBe(true);
+    bar.update(playgroundView({ error: "The phone could not save" }));
+    expect(bar.element.hidden).toBe(false);
+    expect(bar.element.textContent).toBe("The phone could not save");
+    bar.update(playgroundView());
+    expect(bar.element.hidden).toBe(true);
+    expect(bar.element.textContent).toBe("");
+  });
+
+  it("is an alert", () => {
+    expect(createErrorBar().element.getAttribute("role")).toBe("alert");
+  });
+
+  it("shows an error as text", () => {
+    const bar = createErrorBar();
+    bar.update(playgroundView({ error: "<b>bold</b>" }));
+    expect(bar.element.querySelector("b")).toBeNull();
+  });
+});
+
+describe("the log panel", () => {
+  const entries = (panel: { element: HTMLElement }) =>
+    [...panel.element.querySelectorAll("li")].map((li) => [li.querySelector("time")!.textContent, li.querySelector("span")!.textContent]);
+
+  it("says so when nothing has happened", () => {
+    const panel = createLogPanel();
+    panel.update(playgroundView());
+    expect(panel.element.querySelector<HTMLElement>(".empty")!.hidden).toBe(false);
+    expect(entries(panel)).toEqual([]);
+  });
+
+  it("lists entries in the order given, with the time of each", () => {
+    const panel = createLogPanel();
+    panel.update(
+      playgroundView({
+        log: [
+          { time: 1_250, text: "laptop and phone agree" },
+          { time: 0, text: "phone added x" },
+        ],
+      }),
+    );
+    expect(panel.element.querySelector<HTMLElement>(".empty")!.hidden).toBe(true);
+    expect(entries(panel)).toEqual([
+      ["0:01.2", "laptop and phone agree"],
+      ["0:00.0", "phone added x"],
+    ]);
+  });
+
+  it("does not touch the page when the log is the same", () => {
+    const panel = createLogPanel();
+    const view = playgroundView({ log: [{ time: 5, text: "a" }] });
+    panel.update(view);
+    const watch = new MutationObserver(() => {});
+    watch.observe(panel.element, { subtree: true, childList: true, attributes: true, characterData: true });
+    panel.update({ ...view, log: [...view.log] });
+    expect(watch.takeRecords()).toHaveLength(0);
+  });
+
+  it("shows text as text", () => {
+    const panel = createLogPanel();
+    panel.update(playgroundView({ log: [{ time: 0, text: "<img src=x onerror=alert(1)>" }] }));
+    expect(panel.element.querySelector("img")).toBeNull();
+  });
+});
+
+describe("clockTime", () => {
+  it("writes minutes, seconds and tenths", () => {
+    expect(clockTime(0)).toBe("0:00.0");
+    expect(clockTime(99)).toBe("0:00.0");
+    expect(clockTime(100)).toBe("0:00.1");
+    expect(clockTime(59_999)).toBe("0:59.9");
+    expect(clockTime(60_000)).toBe("1:00.0");
+    expect(clockTime(3_725_400)).toBe("62:05.4");
   });
 });
