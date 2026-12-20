@@ -1,0 +1,130 @@
+import { h } from "./dom";
+import { DEVICES, type DeviceName, type Playground } from "./playground";
+import { createDeviceCard, type DeviceCard } from "./render";
+
+/** A page that is up and running. */
+export interface Mounted {
+  /** Draw the playground as it is now. Called after every action; safe to call at any time. */
+  refresh(): void;
+  /** Stop listening and take the page down. */
+  unmount(): void;
+}
+
+/** The device a page element belongs to, if it is inside a device's card. */
+function deviceOf(element: Element): DeviceName | undefined {
+  const name = element.closest<HTMLElement>("[data-device]")?.dataset.device;
+  return DEVICES.find((device) => device === name);
+}
+
+/** The id of the item a page element belongs to, if it is inside an item's row. */
+function itemOf(element: Element): string | undefined {
+  return element.closest<HTMLElement>("[data-id]")?.dataset.id;
+}
+
+/**
+ * Put the playground on the page, inside `root`, and wire it up: what the user
+ * does on the page goes to the playground, and the page is drawn again from what
+ * the playground then holds. The page keeps no state of its own.
+ */
+export function mount(root: HTMLElement, playground: Playground): Mounted {
+  const cards = new Map<DeviceName, DeviceCard>();
+  for (const device of DEVICES) cards.set(device, createDeviceCard(device));
+  const devices = h("main", { class: "devices" }, ...[...cards.values()].map((card) => card.element));
+  const app = h("div", { class: "app" }, devices);
+  root.replaceChildren(app);
+
+  function refresh(): void {
+    const view = playground.view();
+    for (const device of view.devices) cards.get(device.name)?.update(device);
+  }
+
+  /** Make an edit box say what the playground says, as after a change that did not happen. */
+  function revert(input: HTMLInputElement): void {
+    input.value = input.closest<HTMLElement>("[data-id]")?.dataset.text ?? "";
+  }
+
+  function commitEdit(input: HTMLInputElement): void {
+    const device = deviceOf(input);
+    const id = itemOf(input);
+    if (device === undefined || id === undefined) return;
+    if (!playground.setText(device, id, input.value)) revert(input);
+    refresh();
+  }
+
+  const listening = new AbortController();
+  const { signal } = listening;
+
+  root.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || form.dataset.action !== "add") return;
+      event.preventDefault();
+      const device = deviceOf(form);
+      const box = form.elements.namedItem("text");
+      if (device === undefined || !(box instanceof HTMLInputElement)) return;
+      // The text stays in the box unless it was taken, so a failed add can be tried again.
+      if (playground.add(device, box.value) !== undefined) box.value = "";
+      refresh();
+    },
+    { signal },
+  );
+
+  root.addEventListener(
+    "change",
+    (event) => {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement)) return;
+      if (input.dataset.action === "toggle") {
+        const device = deviceOf(input);
+        const id = itemOf(input);
+        if (device !== undefined && id !== undefined) playground.setDone(device, id, input.checked);
+        refresh();
+      } else if (input.dataset.action === "edit") {
+        commitEdit(input);
+      }
+    },
+    { signal },
+  );
+
+  root.addEventListener(
+    "keydown",
+    (event) => {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || input.dataset.action !== "edit") return;
+      if (event.isComposing) return; // Enter that ends a composition is not "done editing"
+      if (event.key === "Enter") {
+        commitEdit(input);
+        input.blur();
+      } else if (event.key === "Escape") {
+        revert(input);
+        input.blur();
+      }
+    },
+    { signal },
+  );
+
+  root.addEventListener(
+    "click",
+    (event) => {
+      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-action]") : null;
+      if (!button) return;
+      const device = deviceOf(button);
+      const id = itemOf(button);
+      if (button.dataset.action === "remove" && device !== undefined && id !== undefined) {
+        playground.remove(device, id);
+        refresh();
+      }
+    },
+    { signal },
+  );
+
+  refresh();
+  return {
+    refresh,
+    unmount() {
+      listening.abort();
+      root.replaceChildren();
+    },
+  };
+}
