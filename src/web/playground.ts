@@ -40,8 +40,16 @@ export interface DeviceView {
   readonly online: boolean;
 }
 
+/** Something that happened, and when: milliseconds of the devices' time since the page opened. */
+export interface LogEntry {
+  readonly time: number;
+  readonly text: string;
+}
+
 export interface PlaygroundView {
   readonly devices: DeviceView[];
+  /** What happened lately, newest first. */
+  readonly log: LogEntry[];
   /**
    * Why the last change did not happen, if it did not: the storage was full or
    * unreadable, or the text was too long. Goes away when a later change works.
@@ -51,6 +59,9 @@ export interface PlaygroundView {
 
 /** A tick that keeps failing to save gives up after this many messages, and goes on at the next tick. */
 const MAX_FAILED_SAVES_PER_ADVANCE = 1000;
+
+/** How many log entries are kept. */
+export const LOG_LIMIT = 50;
 
 /** The longest item text, in characters. */
 export const MAX_TEXT_LENGTH = 200;
@@ -99,6 +110,20 @@ class DeviceStorage implements StorageLike {
 
 const DEFAULT_NETWORK: NetworkOptions = { minDelay: 150, maxDelay: 450 };
 
+/** An item's text as it reads in the log: quoted, and cut short if long. */
+function quoted(text: string): string {
+  const chars = [...text];
+  return `\u201c${chars.length > 40 ? `${chars.slice(0, 39).join("")}\u2026` : text}\u201d`;
+}
+
+/** A length of time as a person would say it. */
+function span(ms: number): string {
+  if (ms < 1_000) return `${ms} ms`;
+  if (ms < 60_000) return `${+(ms / 1_000).toFixed(1)} s`;
+  if (ms < 3_600_000) return `${+(ms / 60_000).toFixed(1)} min`;
+  return `${+(ms / 3_600_000).toFixed(1)} h`;
+}
+
 /** Items a device has the text of but no longer lists, as `restore` can bring them back. */
 function removedItems(state: ChecklistState): ItemView[] {
   const gone: ItemView[] = [];
@@ -118,6 +143,7 @@ export class Playground {
   private readonly cluster: Cluster;
   private readonly offline = new Set<DeviceName>();
   private failure: { message: string; device: string | undefined } | undefined;
+  private readonly entries: LogEntry[] = [];
 
   constructor(private readonly options: PlaygroundOptions) {
     this.namespace = options.namespace ?? "converge";
@@ -158,10 +184,17 @@ export class Playground {
     return true;
   }
 
-  /** A change worked, so an earlier failure is old news. */
-  private worked(): true {
+  /** A change worked: an earlier failure is old news, and what happened goes in the log. */
+  private worked(happened: string): true {
     this.failure = undefined;
+    this.note(happened);
     return true;
+  }
+
+  /** Put something in the log, stamped with the devices' time. */
+  private note(text: string): void {
+    this.entries.push({ time: this.cluster.network.now, text });
+    if (this.entries.length > LOG_LIMIT) this.entries.shift();
   }
 
   /** Everything a page needs to draw itself. */
@@ -173,6 +206,7 @@ export class Playground {
         removed: removedItems(this.peer(name).state),
         online: !this.offline.has(name),
       })),
+      log: [...this.entries].reverse(),
       error: this.failure?.message,
     };
   }
@@ -182,7 +216,7 @@ export class Playground {
     const clean = text.trim();
     if (clean === "" || this.tooLong(clean)) return undefined;
     const id = this.attempt(() => this.peer(device).add(clean));
-    if (id !== undefined) this.worked();
+    if (id !== undefined) this.worked(`${device} added ${quoted(clean)}`);
     return id;
   }
 
@@ -195,14 +229,22 @@ export class Playground {
     const clean = text.trim();
     const current = this.shown(device, id);
     if (!current || clean === "" || clean === current.text || this.tooLong(clean)) return false;
-    return this.attempt(() => (this.peer(device).setText(id, clean), this.worked())) ?? false;
+    return (
+      this.attempt(
+        () => (this.peer(device).setText(id, clean), this.worked(`${device} changed ${quoted(current.text)} to ${quoted(clean)}`)),
+      ) ?? false
+    );
   }
 
   /** Tick or untick an item on one device. Returns whether anything changed. */
   setDone(device: DeviceName, id: string, done: boolean): boolean {
     const current = this.shown(device, id);
     if (!current || current.done === done) return false;
-    return this.attempt(() => (this.peer(device).setDone(id, done), this.worked())) ?? false;
+    return (
+      this.attempt(
+        () => (this.peer(device).setDone(id, done), this.worked(`${device} ${done ? "ticked" : "unticked"} ${quoted(current.text)}`)),
+      ) ?? false
+    );
   }
 
   /** Flip an item's ticked state on one device. Returns whether anything changed. */
@@ -213,8 +255,9 @@ export class Playground {
 
   /** Remove an item from one device's list. Returns whether it was there. */
   remove(device: DeviceName, id: string): boolean {
-    if (!this.shown(device, id)) return false;
-    return this.attempt(() => (this.peer(device).remove(id), this.worked())) ?? false;
+    const current = this.shown(device, id);
+    if (!current) return false;
+    return this.attempt(() => (this.peer(device).remove(id), this.worked(`${device} removed ${quoted(current.text)}`))) ?? false;
   }
 
   /**
@@ -223,9 +266,11 @@ export class Playground {
    * never heard of.
    */
   restore(device: DeviceName, id: string): boolean {
-    const known = this.peer(device).state.fields.has(id);
+    const known = this.peer(device).state.fields.get(id);
     if (!known || this.shown(device, id)) return false;
-    return this.attempt(() => (this.peer(device).restore(id), this.worked())) ?? false;
+    return (
+      this.attempt(() => (this.peer(device).restore(id), this.worked(`${device} restored ${quoted(known.text.value)}`))) ?? false
+    );
   }
 
   /**
@@ -239,6 +284,7 @@ export class Playground {
     if (online) this.offline.delete(device);
     else this.offline.add(device);
     this.applyReachability();
+    this.note(online ? `${device} is back online` : `${device} went offline`);
     return true;
   }
 
@@ -272,7 +318,9 @@ export class Playground {
       this.cluster.restart(device, -Math.round(clockBehindMs));
       return outcome;
     });
-    if (outcome !== undefined) this.worked();
+    if (outcome !== undefined) {
+      this.worked(`${device} restarted${clockBehindMs > 0 ? `, its clock ${span(Math.round(clockBehindMs))} behind` : ""}`);
+    }
     return outcome;
   }
 
@@ -291,6 +339,7 @@ export class Playground {
     this.attempt(() => {
       const text = storage.getItem(key);
       storage.setItem(key, text ? text.slice(0, Math.max(1, Math.floor(text.length / 2))) : "{");
+      this.note(`the ${device}'s saved copy ${copy + 1} was damaged`);
     });
   }
 

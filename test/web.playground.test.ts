@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEVICES, MAX_TEXT_LENGTH } from "../src/web/playground";
+import { DEVICES, LOG_LIMIT, MAX_TEXT_LENGTH } from "../src/web/playground";
 import { playground, texts } from "./helpers/playground";
 
 describe("Playground", () => {
@@ -640,5 +640,116 @@ describe("Playground: when storage fails", () => {
   it("does not hide a failure that is not the storage's", () => {
     const { app } = playground();
     expect(() => app.restart("phone", -5)).toThrow(RangeError);
+  });
+});
+
+describe("Playground: the log", () => {
+  const lines = (app: Parameters<typeof texts>[0]) => app.view().log.map((entry) => entry.text);
+
+  it("starts empty", () => {
+    const { app } = playground();
+    expect(app.view().log).toEqual([]);
+  });
+
+  it("says what each kind of change was, newest first", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setText("phone", id, "oat milk");
+    app.setDone("phone", id, true);
+    app.setDone("phone", id, false);
+    app.remove("phone", id);
+    app.restore("phone", id);
+    expect(lines(app)).toEqual([
+      "phone restored \u201coat milk\u201d",
+      "phone removed \u201coat milk\u201d",
+      "phone unticked \u201coat milk\u201d",
+      "phone ticked \u201coat milk\u201d",
+      "phone changed \u201cmilk\u201d to \u201coat milk\u201d",
+      "phone added \u201cmilk\u201d",
+    ]);
+  });
+
+  it("logs a toggle as a tick or an untick", () => {
+    const { app } = playground();
+    const id = app.add("laptop", "milk")!;
+    app.toggle("laptop", id);
+    app.toggle("laptop", id);
+    expect(lines(app).slice(0, 2)).toEqual(["laptop unticked \u201cmilk\u201d", "laptop ticked \u201cmilk\u201d"]);
+  });
+
+  it("logs going offline and coming back, but not a switch that changes nothing", () => {
+    const { app } = playground();
+    app.setOnline("phone", true);
+    app.setOnline("phone", false);
+    app.setOnline("phone", false);
+    app.setOnline("phone", true);
+    expect(lines(app)).toEqual(["phone is back online", "phone went offline"]);
+  });
+
+  it("logs a restart, and how far behind its clock was set", () => {
+    const { app } = playground();
+    app.restart("phone");
+    app.restart("laptop", 3_600_000);
+    app.restart("phone", 2_500);
+    app.restart("phone", 400);
+    app.restart("phone", 90_000);
+    expect(lines(app)).toEqual([
+      "phone restarted, its clock 1.5 min behind",
+      "phone restarted, its clock 400 ms behind",
+      "phone restarted, its clock 2.5 s behind",
+      "laptop restarted, its clock 1 h behind",
+      "phone restarted",
+    ]);
+  });
+
+  it("logs a damaged copy as copy 1 or 2", () => {
+    const { app } = playground();
+    app.damageCopy("phone", 0);
+    app.damageCopy("laptop", 1);
+    expect(lines(app)).toEqual(["the laptop's saved copy 2 was damaged", "the phone's saved copy 1 was damaged"]);
+  });
+
+  it("logs nothing for a change that did not happen", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setText("phone", id, "milk");
+    app.setDone("phone", id, false);
+    app.restore("phone", id);
+    app.remove("phone", "nope");
+    app.add("phone", "  ");
+    expect(lines(app)).toEqual(["phone added \u201cmilk\u201d"]);
+  });
+
+  it("stamps each entry with the devices' time", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.advance(2_000);
+    app.add("laptop", "eggs");
+    expect(app.view().log.map((entry) => entry.time)).toEqual([2_000, 0]);
+  });
+
+  it("cuts a long text short, in whole characters", () => {
+    const { app } = playground();
+    app.add("phone", "x".repeat(60));
+    app.add("phone", "\u{1F95B}".repeat(41));
+    const [emoji, plain] = lines(app) as [string, string];
+    expect(plain).toBe(`phone added \u201c${"x".repeat(39)}\u2026\u201d`);
+    expect(emoji).toBe(`phone added \u201c${"\u{1F95B}".repeat(39)}\u2026\u201d`);
+  });
+
+  it("keeps only the latest entries", () => {
+    const { app } = playground();
+    for (let i = 0; i < LOG_LIMIT + 10; i++) app.add("phone", `item ${i}`);
+    const log = lines(app);
+    expect(log).toHaveLength(LOG_LIMIT);
+    expect(log[0]).toBe(`phone added \u201citem ${LOG_LIMIT + 9}\u201d`);
+    expect(log.at(-1)).toBe("phone added \u201citem 10\u201d");
+  });
+
+  it("gives out a copy, so changing it does not change the log", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.view().log.length = 0;
+    expect(app.view().log).toHaveLength(1);
   });
 });
