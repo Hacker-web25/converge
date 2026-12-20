@@ -1,13 +1,23 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { start } from "../src/web/main";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { start as startPage } from "../src/web/main";
 import type { StorageLike } from "../src/web/storage-store";
 import { FakeStorage } from "./helpers/fake-storage";
-import { addOnPage, listed } from "./helpers/page";
+import { addOnPage, closePagesAndCheck, listed, track } from "./helpers/page";
+
+// Fake timers, so that no page's tick can fire on its own, and a page that a test
+// forgot to take down shows up as one that still ticks.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
-  document.body.replaceChildren();
+  closePagesAndCheck();
+  vi.useRealTimers();
 });
+
+/** `start`, with the page it makes taken down at the end of the test. */
+const start: typeof startPage = (root, browserStorage) => track(startPage(root, browserStorage));
 
 function rootElement(): HTMLElement {
   const root = document.createElement("div");

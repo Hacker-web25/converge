@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "../src/web/app";
-import { addOnPage, listed, page } from "./helpers/page";
+import { addOnPage, closePagesAndCheck, listed, page, track } from "./helpers/page";
 import { playground } from "./helpers/playground";
 
 beforeEach(() => {
@@ -9,8 +9,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePagesAndCheck();
   vi.useRealTimers();
-  document.body.replaceChildren();
 });
 
 describe("the page, over time", () => {
@@ -57,7 +57,7 @@ describe("the page, over time", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const advance = vi.spyOn(made.app, "advance");
-    mount(root, made.app, { tickMs: 250 });
+    track(mount(root, made.app, { tickMs: 250 }));
     vi.advanceTimersByTime(1_000);
     expect(advance).toHaveBeenCalledTimes(4);
     expect(advance).toHaveBeenCalledWith(250);
@@ -68,7 +68,7 @@ describe("the page, over time", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const advance = vi.spyOn(made.app, "advance");
-    mount(root, made.app);
+    track(mount(root, made.app));
     vi.advanceTimersByTime(1_000);
     expect(advance).toHaveBeenCalledTimes(10);
     expect(advance).toHaveBeenCalledWith(100);
@@ -79,7 +79,7 @@ describe("the page, over time", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const advance = vi.spyOn(made.app, "advance");
-    const mounted = mount(root, made.app);
+    const mounted = track(mount(root, made.app));
     vi.advanceTimersByTime(300);
     mounted.unmount();
     advance.mockClear();
