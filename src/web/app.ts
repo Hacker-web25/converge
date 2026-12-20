@@ -1,6 +1,6 @@
 import { h } from "./dom";
 import { DEVICES, type DeviceName, type Playground } from "./playground";
-import { createDeviceCard, createErrorBar, createHeader, createLogPanel, type DeviceCard } from "./render";
+import { createDeviceCard, createErrorBar, createHeader, createLogPanel, createThread, type DeviceCard } from "./render";
 
 /** How often, in real milliseconds, the devices' time moves on and the page is drawn again. */
 export const TICK_MS = 100;
@@ -40,7 +40,9 @@ export function mount(root: HTMLElement, playground: Playground, options: MountO
   const tickMs = options.tickMs ?? TICK_MS;
   const cards = new Map<DeviceName, DeviceCard>();
   for (const device of DEVICES) cards.set(device, createDeviceCard(device));
-  const devices = h("main", { class: "devices" }, ...[...cards.values()].map((card) => card.element));
+  const thread = createThread();
+  const [first, ...others] = [...cards.values()].map((card) => card.element);
+  const devices = h("main", { class: "devices" }, first, thread.element, ...others);
   const header = createHeader();
   const errorBar = createErrorBar();
   const log = createLogPanel();
@@ -59,6 +61,7 @@ export function mount(root: HTMLElement, playground: Playground, options: MountO
   function refresh(): void {
     const view = playground.view();
     header.update(view);
+    thread.update(view);
     errorBar.update(view);
     for (const device of view.devices) cards.get(device.name)?.update(device);
     log.update(view);

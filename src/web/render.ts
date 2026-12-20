@@ -116,7 +116,7 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
   const online = h("input", { type: "checkbox", class: "online", "data-action": "online", checked: true });
   const fingerprint = h("code", { class: "fingerprint" });
   const items = h("ul", { class: "items", "aria-label": `${title}'s list` });
-  const empty = h("p", { class: "empty" }, "Nothing on this list yet.");
+  const empty = h("p", { class: "empty" }, "Nothing here yet. Add an item above.");
   const gone = h("ul", { class: "gone-items" });
   const goneTitle = h("summary", {});
   const goneBox = h("details", { class: "removed", hidden: true }, goneTitle, gone);
@@ -154,7 +154,8 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
     h(
       "footer",
       { class: "tools" },
-      h("label", {}, "Clock ", clock),
+      h("h3", {}, "Try a failure"),
+      h("label", {}, "Clock after restart ", clock),
       h("button", { type: "button", "data-action": "restart" }, "Restart"),
       h("button", { type: "button", "data-action": "damage" }, "Damage a saved copy"),
     ),
@@ -186,11 +187,11 @@ export interface Panel {
 
 /** What the page says about whether the devices agree. */
 export function syncMessage(view: PlaygroundView): { state: "in-sync" | "syncing" | "apart"; text: string } {
-  if (view.inSync) return { state: "in-sync", text: "In sync \u2014 both devices hold the same list" };
+  if (view.inSync) return { state: "in-sync", text: "In sync. Both devices hold the same list." };
   if (view.devices.some((device) => !device.online)) {
-    return { state: "apart", text: "Out of sync \u2014 a device is offline, so the lists differ" };
+    return { state: "apart", text: "Out of sync. A device is offline, so the lists differ." };
   }
-  return { state: "syncing", text: "Syncing \u2014 the lists differ for now" };
+  return { state: "syncing", text: "Syncing. The lists differ for now." };
 }
 
 /** The title, a line about what this is, and whether the devices agree. */
@@ -203,7 +204,7 @@ export function createHeader(): Panel {
     h(
       "p",
       { class: "tagline" },
-      "One checklist on two devices. Edit on either, cut one off, crash it, break its saved copy \u2014 they still end up with the same list, and no edit is lost.",
+      "One checklist on two devices. Edit on either, cut one off, crash it, break a saved copy. They still end up with the same list, and no edit is lost.",
     ),
     status,
   );
@@ -213,6 +214,21 @@ export function createHeader(): Panel {
       const { state, text } = syncMessage(view);
       setAttr(status, "data-state", state);
       setText(status, text);
+    },
+  };
+}
+
+/**
+ * The thread between the two devices. It only shows what the status line says,
+ * as a picture: whole when the lists agree, moving while they catch up, broken
+ * when a device is cut off.
+ */
+export function createThread(): Panel {
+  const element = h("div", { class: "thread", "aria-hidden": "true" }, h("span", { class: "strand" }));
+  return {
+    element,
+    update(view) {
+      setAttr(element, "data-state", syncMessage(view).state);
     },
   };
 }

@@ -8,6 +8,7 @@ import {
   createErrorBar,
   createHeader,
   createLogPanel,
+  createThread,
   syncMessage,
   titleCase,
 } from "../src/web/render";
@@ -392,5 +393,26 @@ describe("clockTime", () => {
     expect(clockTime(59_999)).toBe("0:59.9");
     expect(clockTime(60_000)).toBe("1:00.0");
     expect(clockTime(3_725_400)).toBe("62:05.4");
+  });
+});
+
+describe("the thread between the devices", () => {
+  it("follows the sync state", () => {
+    const thread = createThread();
+    thread.update(playgroundView({ inSync: true }));
+    expect(thread.element.dataset.state).toBe("in-sync");
+    thread.update(playgroundView({ inSync: false }));
+    expect(thread.element.dataset.state).toBe("syncing");
+    thread.update(
+      playgroundView({
+        inSync: false,
+        devices: [deviceView({ name: "phone" }), deviceView({ name: "laptop", online: false })],
+      }),
+    );
+    expect(thread.element.dataset.state).toBe("apart");
+  });
+
+  it("is a picture only, hidden from screen readers, which have the status line", () => {
+    expect(createThread().element.getAttribute("aria-hidden")).toBe("true");
   });
 });

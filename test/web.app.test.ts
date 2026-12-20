@@ -314,6 +314,19 @@ describe("the page: what it says", () => {
     expect(bar.hidden).toBe(true);
   });
 
+  it("puts the thread between the two devices and keeps it in step", () => {
+    const { app, root, mounted } = page();
+    const main = root.querySelector("main.devices")!;
+    expect([...main.children].map((child) => child.className)).toEqual(["device", "thread", "device"]);
+    const thread = root.querySelector<HTMLElement>(".thread")!;
+    expect(thread.dataset.state).toBe("in-sync");
+    addOnPage(root, "phone", "milk");
+    expect(thread.dataset.state).toBe("syncing");
+    app.advance(5_000);
+    mounted.refresh();
+    expect(thread.dataset.state).toBe("in-sync");
+  });
+
   it("logs what the user did, newest first", () => {
     const { root } = page();
     addOnPage(root, "phone", "milk");
