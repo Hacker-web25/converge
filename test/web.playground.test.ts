@@ -420,3 +420,73 @@ describe("Playground: restart", () => {
     expect(() => app.restart("phone", Number.NaN)).toThrow(RangeError);
   });
 });
+
+describe("Playground: a damaged copy", () => {
+  it("is recovered from the other copy on restart", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.damageCopy("phone", 0);
+    expect(texts(app, "phone")).toEqual(["milk"]); // memory is untouched until it restarts
+    expect(app.restart("phone")).toBe("recovered");
+    expect(app.view().devices[0]!.items).toEqual([{ id, text: "milk", done: false }]);
+  });
+
+  it("works whichever copy is damaged", () => {
+    for (const copy of [0, 1]) {
+      const { app } = playground();
+      app.add("phone", "milk");
+      app.damageCopy("phone", copy);
+      expect(app.restart("phone")).toBe("recovered");
+      expect(texts(app, "phone")).toEqual(["milk"]);
+    }
+  });
+
+  it("is repaired by the next change, so a second restart is clean", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.damageCopy("phone", 0);
+    app.restart("phone");
+    app.add("phone", "eggs");
+    expect(app.restart("phone")).toBe("ok");
+    expect(texts(app, "phone")).toEqual(["milk", "eggs"]);
+  });
+
+  it("starts the device empty if every copy is damaged, then fills it from the other device", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.advance(10_000);
+    app.damageCopy("phone", 0);
+    app.damageCopy("phone", 1);
+    expect(app.restart("phone")).toBe("unreadable");
+    expect(texts(app, "phone")).toEqual([]);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual(["milk"]);
+  });
+
+  it("loses the changes that were not sent anywhere when every copy is damaged", () => {
+    const { app } = playground();
+    app.setOnline("phone", false);
+    app.add("phone", "milk");
+    app.damageCopy("phone", 0);
+    app.damageCopy("phone", 1);
+    app.restart("phone");
+    app.setOnline("phone", true);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toEqual([]);
+    expect(texts(app, "laptop")).toEqual([]);
+  });
+
+  it("can damage a device that never saved anything, which reads back as unreadable", () => {
+    const { app } = playground();
+    app.damageCopy("phone", 0);
+    expect(app.restart("phone")).toBe("unreadable");
+    expect(texts(app, "phone")).toEqual([]);
+  });
+
+  it("refuses a copy number the device does not have", () => {
+    const { app } = playground();
+    expect(() => app.damageCopy("phone", 2)).toThrow(RangeError);
+    expect(() => app.damageCopy("phone", -1)).toThrow(RangeError);
+    expect(() => app.damageCopy("phone", 0.5)).toThrow(RangeError);
+  });
+});

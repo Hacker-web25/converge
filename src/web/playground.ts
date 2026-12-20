@@ -4,7 +4,7 @@ import type { NetworkOptions } from "../network";
 import { hasElement } from "../orset";
 import type { Peer } from "../peer";
 import { loadChecklist, type LoadOutcome } from "../persist";
-import { deviceCopies } from "./keys";
+import { COPIES, copyKey, deviceCopies } from "./keys";
 import type { StorageLike } from "./storage-store";
 
 /** The devices on the page. Two is enough to show a merge. */
@@ -183,6 +183,21 @@ export class Playground {
     const { outcome } = loadChecklist(deviceCopies(this.options.storage, this.namespace, device));
     this.cluster.restart(device, -Math.round(clockBehindMs));
     return outcome;
+  }
+
+  /**
+   * Break one of a device's saved copies, as a crash in the middle of a write
+   * would: what is left is the first half of the text. Nothing in memory
+   * changes, so the damage shows up only when the device next restarts.
+   */
+  damageCopy(device: DeviceName, copy = 0): void {
+    if (!Number.isInteger(copy) || copy < 0 || copy >= COPIES) {
+      throw new RangeError(`copy must be a whole number from 0 to ${COPIES - 1}, got ${copy}`);
+    }
+    const key = copyKey(this.namespace, device, copy);
+    const text = this.options.storage.getItem(key);
+    const kept = text ? text.slice(0, Math.max(1, Math.floor(text.length / 2))) : "{";
+    this.options.storage.setItem(key, kept);
   }
 
   /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */
