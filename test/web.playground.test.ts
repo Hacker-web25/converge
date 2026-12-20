@@ -646,7 +646,7 @@ describe("Playground: when storage fails", () => {
 describe("Playground: the log", () => {
   const lines = (app: Parameters<typeof texts>[0]) => app.view().log.map((entry) => entry.text);
 
-  it("starts empty", () => {
+  it("starts empty when nothing was saved", () => {
     const { app } = playground();
     expect(app.view().log).toEqual([]);
   });
@@ -688,18 +688,15 @@ describe("Playground: the log", () => {
 
   it("logs a restart, and how far behind its clock was set", () => {
     const { app } = playground();
-    app.restart("phone");
-    app.restart("laptop", 3_600_000);
-    app.restart("phone", 2_500);
-    app.restart("phone", 400);
-    app.restart("phone", 90_000);
-    expect(lines(app)).toEqual([
-      "phone restarted, its clock 1.5 min behind",
-      "phone restarted, its clock 400 ms behind",
-      "phone restarted, its clock 2.5 s behind",
-      "laptop restarted, its clock 1 h behind",
-      "phone restarted",
-    ]);
+    const restarts = (device: "phone" | "laptop", behind?: number) => {
+      app.restart(device, behind);
+      return lines(app).filter((line) => line.startsWith(`${device} restarted`))[0];
+    };
+    expect(restarts("phone")).toBe("phone restarted");
+    expect(restarts("laptop", 3_600_000)).toBe("laptop restarted, its clock 1 h behind");
+    expect(restarts("phone", 2_500)).toBe("phone restarted, its clock 2.5 s behind");
+    expect(restarts("phone", 400)).toBe("phone restarted, its clock 400 ms behind");
+    expect(restarts("phone", 90_000)).toBe("phone restarted, its clock 1.5 min behind");
   });
 
   it("logs a damaged copy as copy 1 or 2", () => {
@@ -751,5 +748,83 @@ describe("Playground: the log", () => {
     app.add("phone", "milk");
     app.view().log.length = 0;
     expect(app.view().log).toHaveLength(1);
+  });
+});
+
+describe("Playground: the log, on failures and loads", () => {
+  const lines = (app: Parameters<typeof texts>[0]) => app.view().log.map((entry) => entry.text);
+
+  it("says what a restart found, in order after the restart itself", () => {
+    const { app } = playground();
+    app.restart("phone");
+    expect(lines(app)).toEqual(["phone found nothing saved, so it starts empty", "phone restarted"]);
+    app.add("phone", "milk");
+    app.add("phone", "eggs");
+    app.restart("phone");
+    expect(lines(app).slice(0, 2)).toEqual(["phone loaded 2 items from what it had saved", "phone restarted"]);
+  });
+
+  it("says 'item' for one", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.restart("phone");
+    expect(lines(app)[0]).toBe("phone loaded 1 item from what it had saved");
+  });
+
+  it("says a copy was damaged but the other was enough", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.damageCopy("phone", 1);
+    app.restart("phone");
+    expect(lines(app)[0]).toBe("phone loaded 1 item; one saved copy was damaged and the other was enough");
+  });
+
+  it("says nothing could be read, and that the device will ask the other one", () => {
+    const { app } = playground();
+    app.add("phone", "milk");
+    app.damageCopy("phone", 0);
+    app.damageCopy("phone", 1);
+    app.restart("phone");
+    expect(lines(app)[0]).toBe("phone could not read anything it had saved, so it starts empty and will ask the other device");
+  });
+
+  it("says what a page found when it opened onto saved lists, and says nothing when it found none", () => {
+    const first = playground(1);
+    first.app.add("phone", "milk");
+    first.app.add("laptop", "eggs");
+    first.app.add("laptop", "bread");
+    const reopened = playground(2, { storage: first.storage });
+    expect(reopened.app.view().log.map((entry) => entry.text)).toEqual([
+      "laptop loaded 2 items from what it had saved",
+      "phone loaded 1 item from what it had saved",
+    ]);
+    expect(playground().app.view().log).toEqual([]);
+  });
+
+  it("logs a failed save once, not at every greeting", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    storage.quota = 0;
+    app.advance(5_000); // many greetings try to give the laptop "milk"
+    const failures = app.view().log.filter((entry) => entry.text.includes("could not save"));
+    expect(failures).toHaveLength(1);
+  });
+
+  it("logs a failed edit and a text that is too long", () => {
+    const { app, storage } = playground();
+    app.add("phone", "x".repeat(MAX_TEXT_LENGTH + 5));
+    storage.quota = 0;
+    app.add("phone", "milk");
+    expect(lines(app)).toEqual([
+      expect.stringContaining("phone could not save"),
+      expect.stringContaining(`at most ${MAX_TEXT_LENGTH} characters`),
+    ]);
+  });
+
+  it("logs a restart that could not happen, and not a restart", () => {
+    const { app, storage } = playground();
+    storage.broken = new Error("SecurityError: access denied");
+    app.restart("phone");
+    expect(lines(app)).toEqual([expect.stringContaining("access denied")]);
   });
 });

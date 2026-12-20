@@ -3,7 +3,7 @@ import { Cluster } from "../cluster";
 import type { NetworkOptions } from "../network";
 import { hasElement } from "../orset";
 import type { Peer } from "../peer";
-import { loadChecklist, type LoadOutcome } from "../persist";
+import { loadChecklist, type LoadOutcome, type LoadResult } from "../persist";
 import { COPIES, copyKey, deviceCopies } from "./keys";
 import type { StorageLike } from "./storage-store";
 
@@ -154,6 +154,11 @@ export class Playground {
       startWall: (options.now ?? Date.now)(),
       storage: (device) => this.copiesOf(device),
     });
+    // A page that opens onto saved lists says so; one that opens onto nothing has nothing to say.
+    for (const device of DEVICES) {
+      const load = loadChecklist(this.copiesOf(device));
+      if (load.outcome !== "fresh") this.noteLoad(device, load);
+    }
   }
 
   /** A device's saved copies, going through a wrapper that names the device when storage fails. */
@@ -171,7 +176,7 @@ export class Playground {
       return action();
     } catch (error) {
       if (!(error instanceof StorageFailure)) throw error;
-      this.failure = { message: error.message, device: error.device };
+      this.fail(error.message, error.device);
       return undefined;
     }
   }
@@ -180,8 +185,17 @@ export class Playground {
   private tooLong(text: string): boolean {
     const length = [...text].length;
     if (length <= MAX_TEXT_LENGTH) return false;
-    this.failure = { message: `An item can have at most ${MAX_TEXT_LENGTH} characters; this one has ${length}.`, device: undefined };
+    this.fail(`An item can have at most ${MAX_TEXT_LENGTH} characters; this one has ${length}.`, undefined);
     return true;
+  }
+
+  /**
+   * Something did not work: show why, and log it, unless the log already ends
+   * with the same words (a full storage fails again at every greeting).
+   */
+  private fail(message: string, device: string | undefined): void {
+    this.failure = { message, device };
+    if (this.entries.at(-1)?.text !== message) this.note(message);
   }
 
   /** A change worked: an earlier failure is old news, and what happened goes in the log. */
@@ -189,6 +203,26 @@ export class Playground {
     this.failure = undefined;
     this.note(happened);
     return true;
+  }
+
+  /** Say what a device found in its saved copies. */
+  private noteLoad(device: string, load: LoadResult): void {
+    const count = listItems(load.state).length;
+    const items = `${count} item${count === 1 ? "" : "s"}`;
+    switch (load.outcome) {
+      case "fresh":
+        this.note(`${device} found nothing saved, so it starts empty`);
+        break;
+      case "ok":
+        this.note(`${device} loaded ${items} from what it had saved`);
+        break;
+      case "recovered":
+        this.note(`${device} loaded ${items}; one saved copy was damaged and the other was enough`);
+        break;
+      case "unreadable":
+        this.note(`${device} could not read anything it had saved, so it starts empty and will ask the other device`);
+        break;
+    }
   }
 
   /** Put something in the log, stamped with the devices' time. */
@@ -313,15 +347,15 @@ export class Playground {
     if (!Number.isFinite(clockBehindMs) || clockBehindMs < 0) {
       throw new RangeError(`clockBehindMs must be zero or more, got ${clockBehindMs}`);
     }
-    const outcome = this.attempt(() => {
-      const { outcome } = loadChecklist(this.copiesOf(device));
+    const load = this.attempt(() => {
+      const loaded = loadChecklist(this.copiesOf(device));
       this.cluster.restart(device, -Math.round(clockBehindMs));
-      return outcome;
+      return loaded;
     });
-    if (outcome !== undefined) {
-      this.worked(`${device} restarted${clockBehindMs > 0 ? `, its clock ${span(Math.round(clockBehindMs))} behind` : ""}`);
-    }
-    return outcome;
+    if (!load) return undefined;
+    this.worked(`${device} restarted${clockBehindMs > 0 ? `, its clock ${span(Math.round(clockBehindMs))} behind` : ""}`);
+    this.noteLoad(device, load);
+    return load.outcome;
   }
 
   /**
