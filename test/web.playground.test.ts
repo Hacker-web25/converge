@@ -135,3 +135,61 @@ describe("Playground: editing", () => {
     expect(texts(app, "phone")).toEqual(["oat milk"]);
   });
 });
+
+describe("Playground: removed items", () => {
+  function removedTexts(app: Parameters<typeof texts>[0], device: "phone" | "laptop"): string[] {
+    return app
+      .view()
+      .devices.find((d) => d.name === device)!
+      .removed.map((item) => item.text);
+  }
+
+  it("lists a removed item as removed, with its text and tick", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.setDone("phone", id, true);
+    app.remove("phone", id);
+    const phone = app.view().devices[0]!;
+    expect(phone.items).toEqual([]);
+    expect(phone.removed).toEqual([{ id, text: "milk", done: true }]);
+  });
+
+  it("lists it as removed on the other device too, once it has heard", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(3_000);
+    app.remove("phone", id);
+    app.advance(3_000);
+    expect(removedTexts(app, "laptop")).toEqual(["milk"]);
+  });
+
+  it("brings an item back with its latest text, and on the other device too", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    app.advance(3_000);
+    app.setText("laptop", id, "oat milk");
+    app.remove("laptop", id);
+    app.advance(3_000);
+    expect(app.restore("phone", id)).toBe(true);
+    expect(texts(app, "phone")).toEqual(["oat milk"]);
+    expect(removedTexts(app, "phone")).toEqual([]);
+    app.advance(3_000);
+    expect(texts(app, "laptop")).toEqual(["oat milk"]);
+  });
+
+  it("restores nothing for an item that is on the list, or that was never there", () => {
+    const { app } = playground();
+    const id = app.add("phone", "milk")!;
+    expect(app.restore("phone", id)).toBe(false);
+    expect(app.restore("phone", "never heard of it")).toBe(false);
+  });
+
+  it("lists removed items oldest first", () => {
+    const { app } = playground();
+    const first = app.add("phone", "first")!;
+    const second = app.add("phone", "second")!;
+    app.remove("phone", second);
+    app.remove("phone", first);
+    expect(removedTexts(app, "phone")).toEqual(["first", "second"]);
+  });
+});

@@ -1,6 +1,7 @@
-import { listItems } from "../checklist";
+import { compareItemIds, listItems, type ChecklistState } from "../checklist";
 import { Cluster } from "../cluster";
 import type { NetworkOptions } from "../network";
+import { hasElement } from "../orset";
 import type { Peer } from "../peer";
 import { deviceCopies } from "./keys";
 import type { StorageLike } from "./storage-store";
@@ -32,6 +33,8 @@ export interface DeviceView {
   readonly name: DeviceName;
   /** What the device shows: present items, oldest first. */
   readonly items: ItemView[];
+  /** Items removed here or elsewhere that can still be restored, oldest first. */
+  readonly removed: ItemView[];
 }
 
 export interface PlaygroundView {
@@ -39,6 +42,15 @@ export interface PlaygroundView {
 }
 
 const DEFAULT_NETWORK: NetworkOptions = { minDelay: 150, maxDelay: 450 };
+
+/** Items a device has the text of but no longer lists, as `restore` can bring them back. */
+function removedItems(state: ChecklistState): ItemView[] {
+  const gone: ItemView[] = [];
+  for (const [id, fields] of state.fields) {
+    if (!hasElement(state.items, id)) gone.push({ id, text: fields.text.value, done: fields.done.value });
+  }
+  return gone.sort((a, b) => compareItemIds(a.id, b.id));
+}
 
 /**
  * Two devices that share a checklist, with everything a page needs to drive them:
@@ -66,6 +78,7 @@ export class Playground {
       devices: DEVICES.map((name) => ({
         name,
         items: listItems(this.peer(name).state),
+        removed: removedItems(this.peer(name).state),
       })),
     };
   }
@@ -108,6 +121,18 @@ export class Playground {
   remove(device: DeviceName, id: string): boolean {
     if (!this.shown(device, id)) return false;
     this.peer(device).remove(id);
+    return true;
+  }
+
+  /**
+   * Bring a removed item back, with the text and tick it had. Returns whether
+   * anything changed: it does not for an item the device already shows, or has
+   * never heard of.
+   */
+  restore(device: DeviceName, id: string): boolean {
+    const known = this.peer(device).state.fields.has(id);
+    if (!known || this.shown(device, id)) return false;
+    this.peer(device).restore(id);
     return true;
   }
 
