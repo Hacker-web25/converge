@@ -119,6 +119,10 @@ The two devices live in one page. Add items on either one, switch a device's "On
 - With a single copy nothing protects a save. The very first save has no good copy to fall back on either, so a crash in it can leave nothing readable. There was nothing to lose yet, but `loadChecklist` reports `unreadable`, and a caller must not save over what it finds in that case.
 - `FileStore` assumes one writer per path, and flushing the directory after the rename is best effort, since not every system allows it. A store that reports a write as done and then loses it is not handled.
 - A device's id must stay the same across restarts. Two devices that share an id can issue the same stamps.
+- The page shows two simulated devices inside one browser tab, joined by the simulated network. Nothing is sent between tabs or machines. Both devices save to the same `localStorage`, under different keys, so clearing the site's data clears both.
+- The page polls: a timer advances the simulated clock every 100 ms and redraws. It is meant for a demo with two short lists, not for large ones. The activity log keeps 50 entries and the log's times are simulated time since the page was opened or the demo was reset, not clock time.
+- An item's text is limited to 200 characters, and a change that cannot be saved (the browser's storage is full or refuses writes) is refused, with the reason shown, instead of being kept in memory only.
+- Only the checklist's items are shown. Item order cannot be changed and there is no undo, though a removed item can be restored while it is listed under "Recently removed".
 - Copies are plain JSON. Nothing is encrypted, and nothing proves that a copy came from this device. The digest finds accidental damage, not tampering.
 - Removals are kept as tombstones forever, so a set that is edited a lot keeps growing. Safe cleanup needs to know that every device has seen a removal, and that is not built yet.
 
