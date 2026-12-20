@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { texts } from "./helpers/playground";
-import { addOnPage, card, click, editOnPage, listed, page, press, rowOf } from "./helpers/page";
+import { addOnPage, card, click, closePagesAndCheck, editOnPage, listed, page, press, rowOf } from "./helpers/page";
+
+// Fake timers, so that no page's tick can fire on its own, and a page that a test
+// forgot to take down shows up as one that still ticks.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
-  document.body.replaceChildren();
+  closePagesAndCheck();
+  vi.useRealTimers();
 });
 
 describe("the page", () => {

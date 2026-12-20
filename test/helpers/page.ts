@@ -1,13 +1,47 @@
+import { expect, vi } from "vitest";
 import { mount, type Mounted } from "../../src/web/app";
-import type { DeviceName, Playground } from "../../src/web/playground";
+import { Playground, type DeviceName } from "../../src/web/playground";
 import { playground } from "./playground";
+
+const open: Mounted[] = [];
+
+/** Remember a page that a test mounted, so that `closePages` can take it down. */
+export function track(mounted: Mounted): Mounted {
+  open.push(mounted);
+  return mounted;
+}
+
+/**
+ * Take down every page mounted since the last call, then empty the document. A page
+ * left running keeps its timer going, and a tick that lands after the test
+ * environment has been torn down throws on a missing `document`, which fails the
+ * run although every test passed.
+ */
+export function closePages(): void {
+  for (const mounted of open.splice(0)) mounted.unmount();
+  document.body.replaceChildren();
+}
+
+/**
+ * `closePages`, and then a check that no page is left that still ticks: with fake
+ * timers on, a second of time must not reach any playground. A page mounted
+ * without `track` would fail here, in the test that left it running.
+ */
+export function closePagesAndCheck(): void {
+  closePages();
+  const ticking = vi.spyOn(Playground.prototype, "advance");
+  vi.advanceTimersByTime(1_000);
+  const ticks = ticking.mock.calls.length;
+  ticking.mockRestore();
+  expect(ticks).toBe(0);
+}
 
 /** The playground, mounted on a page of its own. */
 export function page(seed = 1, extra = {}) {
   const made = playground(seed, extra);
   const root = document.createElement("div");
   document.body.append(root);
-  const mounted: Mounted = mount(root, made.app);
+  const mounted: Mounted = track(mount(root, made.app));
   return { ...made, root, mounted };
 }
 
