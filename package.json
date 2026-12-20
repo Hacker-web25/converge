@@ -6,11 +6,15 @@
   "private": true,
   "scripts": {
     "test": "vitest run --passWithNoTests",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/app.js",
+    "dev": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --sourcemap --outfile=web/dist/app.js --watch=forever --servedir=web --serve=8080"
   },
   "license": "MIT",
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
