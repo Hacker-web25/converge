@@ -49,6 +49,9 @@ export interface PlaygroundView {
   readonly error: string | undefined;
 }
 
+/** A tick that keeps failing to save gives up after this many messages, and goes on at the next tick. */
+const MAX_FAILED_SAVES_PER_ADVANCE = 1000;
+
 /** The longest item text, in characters. */
 export const MAX_TEXT_LENGTH = 200;
 
@@ -252,41 +255,58 @@ export class Playground {
 
   /**
    * Make a device crash and start again from what it saved. Everything it held
-   * in memory is gone, and so is any message it had not yet received... except
-   * that messages already on their way still reach the new device. Its clock
-   * comes back `clockBehindMs` behind where it was, as after a reset. Returns
-   * how loading went: `ok`, `recovered` (a copy was damaged and the other one
-   * was used), `fresh` (nothing was saved yet) or `unreadable` (nothing could be
-   * read, so the device starts empty and learns the list from the other device).
-   * The device stays online or offline as it was.
+   * in memory is gone; messages already on their way still reach the new device.
+   * Its clock comes back `clockBehindMs` behind where it was, as after a reset.
+   * Returns how loading went: `ok`, `recovered` (a copy was damaged and the other
+   * one was used), `fresh` (nothing was saved yet) or `unreadable` (nothing could
+   * be read, so the device starts empty and learns the list from the other
+   * device). Returns undefined, and leaves the device running as it was, if the
+   * storage could not be read at all. The device stays online or offline as it was.
    */
-  restart(device: DeviceName, clockBehindMs = 0): LoadOutcome {
+  restart(device: DeviceName, clockBehindMs = 0): LoadOutcome | undefined {
     if (!Number.isFinite(clockBehindMs) || clockBehindMs < 0) {
       throw new RangeError(`clockBehindMs must be zero or more, got ${clockBehindMs}`);
     }
-    const { outcome } = loadChecklist(deviceCopies(this.options.storage, this.namespace, device));
-    this.cluster.restart(device, -Math.round(clockBehindMs));
+    const outcome = this.attempt(() => {
+      const { outcome } = loadChecklist(this.copiesOf(device));
+      this.cluster.restart(device, -Math.round(clockBehindMs));
+      return outcome;
+    });
+    if (outcome !== undefined) this.worked();
     return outcome;
   }
 
   /**
    * Break one of a device's saved copies, as a crash in the middle of a write
    * would: what is left is the first half of the text. Nothing in memory
-   * changes, so the damage shows up only when the device next restarts.
+   * changes, so the damage shows up only when the device next restarts. Does
+   * nothing, and reports an error, if the storage refuses.
    */
   damageCopy(device: DeviceName, copy = 0): void {
     if (!Number.isInteger(copy) || copy < 0 || copy >= COPIES) {
       throw new RangeError(`copy must be a whole number from 0 to ${COPIES - 1}, got ${copy}`);
     }
     const key = copyKey(this.namespace, device, copy);
-    const text = this.options.storage.getItem(key);
-    const kept = text ? text.slice(0, Math.max(1, Math.floor(text.length / 2))) : "{";
-    this.options.storage.setItem(key, kept);
+    const storage = new DeviceStorage(this.options.storage, device, () => {});
+    this.attempt(() => {
+      const text = storage.getItem(key);
+      storage.setItem(key, text ? text.slice(0, Math.max(1, Math.floor(text.length / 2))) : "{");
+    });
   }
 
-  /** Let `ms` milliseconds of the devices' time pass, so messages can arrive. */
+  /**
+   * Let `ms` milliseconds of the devices' time pass, so messages can arrive. A
+   * device that cannot save what it was sent does not take it: the error is
+   * recorded, the time still passes, and the sender offers it again at its next
+   * greeting.
+   */
   advance(ms: number): void {
-    this.cluster.run(Math.max(0, Math.round(ms)));
+    const network = this.cluster.network;
+    const target = network.now + Math.max(0, Math.round(ms));
+    // A failed save stops the clock at the message that caused it, so carry on from there.
+    for (let tries = 0; network.now < target && tries < MAX_FAILED_SAVES_PER_ADVANCE; tries++) {
+      this.attempt(() => this.cluster.run(target - network.now));
+    }
   }
 
   /** The item as one device shows it, if it shows it. */

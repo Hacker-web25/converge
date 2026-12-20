@@ -579,6 +579,64 @@ describe("Playground: when storage fails", () => {
     expect(error(app)).toContain(String(MAX_TEXT_LENGTH));
   });
 
+  it("does not take in a message it cannot save, and takes it later once there is room", () => {
+    const longer = "a longer item that makes both of the phone's copies grow";
+    const total = (storage: { items: Map<string, string> }) =>
+      [...storage.items.values()].reduce((sum, v) => sum + v.length, 0);
+
+    // How much room one device's next edit takes, measured on an identical run.
+    const probe = playground();
+    probe.app.add("phone", "milk");
+    probe.app.advance(10_000);
+    const before = total(probe.storage);
+    probe.app.add("phone", longer);
+    const growth = total(probe.storage) - before;
+
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    app.advance(10_000); // both devices hold "milk" now
+    storage.quota = total(storage) + growth + 10; // room for the phone's edit, not for the laptop to follow
+    app.add("phone", longer);
+    app.advance(10_000);
+    expect(texts(app, "phone")).toHaveLength(2);
+    expect(texts(app, "laptop")).toEqual(["milk"]);
+    expect(error(app)).toContain("laptop");
+    storage.quota = Number.POSITIVE_INFINITY;
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toHaveLength(2);
+    expect(error(app)).toBeUndefined(); // the laptop saved again, so the problem is over
+  });
+
+  it("lets time pass in full even when a save fails along the way", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    storage.quota = 0;
+    app.advance(10_000);
+    storage.quota = Number.POSITIVE_INFINITY;
+    app.advance(10_000);
+    expect(texts(app, "laptop")).toEqual(["milk"]);
+  });
+
+  it("does not restart a device whose storage cannot be read, and says so", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    storage.broken = new Error("SecurityError: access denied");
+    expect(app.restart("phone")).toBeUndefined();
+    expect(error(app)).toContain("access denied");
+    storage.broken = undefined;
+    expect(texts(app, "phone")).toEqual(["milk"]);
+  });
+
+  it("reports a refusal when damaging a copy, and changes nothing", () => {
+    const { app, storage } = playground();
+    app.add("phone", "milk");
+    storage.broken = new Error("SecurityError: access denied");
+    app.damageCopy("phone", 0);
+    expect(error(app)).toContain("access denied");
+    storage.broken = undefined;
+    expect(app.restart("phone")).toBe("ok");
+  });
+
   it("does not hide a failure that is not the storage's", () => {
     const { app } = playground();
     expect(() => app.restart("phone", -5)).toThrow(RangeError);
