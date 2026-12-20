@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addItem, emptyChecklist, listItems } from "../src/checklist";
 import { HybridClock } from "../src/clock";
 import { loadChecklist, saveChecklist } from "../src/persist";
-import { StorageStore } from "../src/web/storage-store";
+import { MemoryStorage, StorageStore } from "../src/web/storage-store";
 import { FakeStorage } from "./helpers/fake-storage";
 
 describe("StorageStore", () => {
@@ -61,5 +61,46 @@ describe("StorageStore", () => {
     const loaded = loadChecklist(copies);
     expect(loaded.outcome).toBe("ok");
     expect(listItems(loaded.state).map((item) => item.text)).toEqual(["milk"]);
+  });
+});
+
+describe("MemoryStorage", () => {
+  it("returns null for a key that was never set, like localStorage", () => {
+    expect(new MemoryStorage().getItem("a")).toBeNull();
+  });
+
+  it("keeps what was set, and replaces it on a second set", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("a", "1");
+    storage.setItem("a", "2");
+    expect(storage.getItem("a")).toBe("2");
+  });
+
+  it("forgets a removed key, and does not mind removing one that is not there", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("a", "1");
+    storage.removeItem("a");
+    storage.removeItem("never");
+    expect(storage.getItem("a")).toBeNull();
+  });
+
+  it("keeps an empty string as an empty string, not as nothing", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("a", "");
+    expect(storage.getItem("a")).toBe("");
+  });
+
+  it("does not share keys between two storages", () => {
+    const one = new MemoryStorage();
+    const two = new MemoryStorage();
+    one.setItem("a", "1");
+    expect(two.getItem("a")).toBeNull();
+  });
+
+  it("works as the storage of a store", () => {
+    const store = new StorageStore(new MemoryStorage(), "k");
+    expect(store.read()).toBeUndefined();
+    store.write("text");
+    expect(store.read()).toBe("text");
   });
 });

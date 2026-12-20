@@ -32,3 +32,25 @@ export class StorageStore implements Store {
     this.storage.setItem(this.key, text);
   }
 }
+
+/**
+ * A `Storage` that lives only as long as the page. It is what the page falls back
+ * on when the browser will not let it use localStorage (private windows in some
+ * browsers, storage switched off), so the demo still works, without remembering
+ * anything.
+ */
+export class MemoryStorage implements StorageLike {
+  private readonly items = new Map<string, string>();
+
+  getItem(key: string): string | null {
+    return this.items.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    this.items.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.items.delete(key);
+  }
+}
