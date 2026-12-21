@@ -41,14 +41,54 @@ class HubLink implements Link {
   }
 }
 
+/** How unreliable a `MemoryHub` is. By default it is not. */
+export interface HubOptions {
+  /** Chance, from 0 to 1, that a text is lost on its way to one link. Default 0. */
+  readonly loss?: number;
+  /** Chance, from 0 to 1, that a text reaches one link twice. Default 0. */
+  readonly duplicate?: number;
+  /** Hand over the waiting texts in any order, not the order they were sent. Default false. */
+  readonly reorder?: boolean;
+  /** Where the chances come from. Default `Math.random`; tests pass a seeded one. */
+  readonly random?: () => number;
+}
+
+/** What a hub has done so far. */
+export interface HubStats {
+  /** Texts handed to the hub by `send`, including those nobody was there to hear. */
+  sent: number;
+  /** Times a handler was called with a text. */
+  delivered: number;
+  /** Handovers that were lost on the way. */
+  lost: number;
+  /** Handovers that were made twice. */
+  duplicated: number;
+}
+
 /**
  * A channel inside one process, for tests. Texts sent on its links wait in a queue
  * until `flush` hands them over, so the test decides when "later" is, and what
- * happens in between.
+ * happens in between. It can also lose, repeat and reorder texts, as a tab that is
+ * busy, frozen or being closed can.
  */
 export class MemoryHub {
+  readonly stats: HubStats = { sent: 0, delivered: 0, lost: 0, duplicated: 0 };
   private readonly links = new Set<HubLink>();
   private queue: { readonly to: HubLink[]; readonly text: string }[] = [];
+  private readonly loss: number;
+  private readonly duplicate: number;
+  private readonly reorder: boolean;
+  private readonly random: () => number;
+
+  constructor(options: HubOptions = {}) {
+    this.loss = options.loss ?? 0;
+    this.duplicate = options.duplicate ?? 0;
+    this.reorder = options.reorder ?? false;
+    this.random = options.random ?? Math.random;
+    for (const [name, chance] of [["loss", this.loss], ["duplicate", this.duplicate]] as const) {
+      if (!(chance >= 0 && chance <= 1)) throw new Error(`${name} must be between 0 and 1`);
+    }
+  }
 
   /** A new link on this channel. */
   link(): Link {
@@ -64,6 +104,7 @@ export class MemoryHub {
 
   /** @internal Called by a link when it sends. */
   post(from: HubLink, text: string): void {
+    this.stats.sent++;
     // Who hears a text is settled when it is sent, as on a real channel: a link that
     // joins later does not get it, and a text sent to nobody is gone.
     const to = [...this.links].filter((link) => link !== from);
@@ -75,26 +116,58 @@ export class MemoryHub {
     this.links.delete(link);
   }
 
+  /** Forget the waiting text at `index` (0 is the oldest), as if it were lost on its way to everyone. */
+  drop(index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= this.queue.length) {
+      throw new Error(`no waiting text at ${index}`);
+    }
+    const [gone] = this.queue.splice(index, 1);
+    this.stats.lost += gone!.to.length;
+  }
+
   /**
-   * Hand over every text sent so far, oldest first, and whatever the handlers send
-   * in answer, until nothing is waiting. Each text goes to the links that were on the
-   * channel when it was sent, if they are still open. Returns how many handovers were made.
-   *
-   * It throws if it is still going after `limit` handovers, which means the
-   * devices on the channel keep answering each other.
+   * Hand over one waiting text: the oldest, or any of them if the hub reorders.
+   * Returns how many times a handler was called. Does nothing when nothing waits.
    */
-  flush(limit = 10_000): number {
-    let delivered = 0;
-    while (this.queue.length > 0) {
-      const next = this.queue.shift()!;
-      for (const link of next.to) {
-        if (link.closed) continue;
+  step(): number {
+    if (this.queue.length === 0) return 0;
+    const at = this.reorder ? Math.floor(this.random() * this.queue.length) : 0;
+    const [next] = this.queue.splice(at, 1);
+    let calls = 0;
+    for (const link of next!.to) {
+      if (link.closed) continue;
+      if (this.loss > 0 && this.random() < this.loss) {
+        this.stats.lost++;
+        continue;
+      }
+      const twice = this.duplicate > 0 && this.random() < this.duplicate;
+      if (twice) this.stats.duplicated++;
+      for (let copy = 0; copy < (twice ? 2 : 1); copy++) {
         for (const handler of [...link.handlers]) {
-          if (++delivered > limit) throw new Error(`still delivering after ${limit} handovers`);
-          handler(next.text);
+          this.stats.delivered++;
+          calls++;
+          handler(next!.text);
         }
       }
     }
-    return delivered;
+    return calls;
+  }
+
+  /**
+   * Hand over every text sent so far, and whatever the handlers send in answer,
+   * until nothing is waiting. Each text goes to the links that were on the channel
+   * when it was sent, if they are still open. Returns how many times a handler was
+   * called.
+   *
+   * It throws if it is still going after `limit` calls, which means the devices on
+   * the channel keep answering each other.
+   */
+  flush(limit = 10_000): number {
+    let calls = 0;
+    while (this.queue.length > 0) {
+      calls += this.step();
+      if (calls > limit) throw new Error(`still delivering after ${limit} handovers`);
+    }
+    return calls;
   }
 }

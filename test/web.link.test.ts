@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MemoryHub, type Link } from "../src/web/link";
+import { mulberry32 } from "./helpers/prng";
 
 /** Everything a link has been handed. */
 function inbox(link: Link): string[] {
@@ -132,5 +133,115 @@ describe("a memory hub", () => {
     b.listen(() => b.send("again"));
     a.send("start");
     expect(() => hub.flush(50)).toThrow(/still delivering after 50/);
+  });
+});
+
+describe("a memory hub that is not reliable", () => {
+  /** Two links on a hub; whatever the second one is handed. */
+  function pair(options = {}) {
+    const hub = new MemoryHub({ random: mulberry32(7), ...options });
+    const [a, b] = [hub.link(), hub.link()] as const;
+    return { hub, a, atB: inbox(b) };
+  }
+
+  it("is reliable unless it is told otherwise", () => {
+    const { hub, a, atB } = pair();
+    for (let i = 0; i < 50; i++) a.send(String(i));
+    hub.flush();
+    expect(atB).toEqual(Array.from({ length: 50 }, (_, i) => String(i)));
+    expect(hub.stats).toEqual({ sent: 50, delivered: 50, lost: 0, duplicated: 0 });
+  });
+
+  it("loses everything when the chance of loss is 1", () => {
+    const { hub, a, atB } = pair({ loss: 1 });
+    for (let i = 0; i < 10; i++) a.send(String(i));
+    hub.flush();
+    expect(atB).toEqual([]);
+    expect(hub.stats.lost).toBe(10);
+  });
+
+  it("loses some, and only some, when the chance is in between", () => {
+    const { hub, a, atB } = pair({ loss: 0.5 });
+    for (let i = 0; i < 200; i++) a.send(String(i));
+    hub.flush();
+    expect(atB.length).toBeGreaterThan(60);
+    expect(atB.length).toBeLessThan(140);
+    expect(atB.length + hub.stats.lost).toBe(200);
+  });
+
+  it("hands over everything twice when the chance of a repeat is 1", () => {
+    const { hub, a, atB } = pair({ duplicate: 1 });
+    a.send("x");
+    a.send("y");
+    hub.flush();
+    expect(atB).toEqual(["x", "x", "y", "y"]);
+    expect(hub.stats.duplicated).toBe(2);
+  });
+
+  it("hands over the same texts in another order when it reorders", () => {
+    const { hub, a, atB } = pair({ reorder: true });
+    const sent = Array.from({ length: 30 }, (_, i) => String(i));
+    for (const text of sent) a.send(text);
+    hub.flush();
+    expect(atB).not.toEqual(sent);
+    expect([...atB].sort()).toEqual([...sent].sort());
+  });
+
+  it("gives the same result for the same seed, and another for another", () => {
+    const run = (seed: number) => {
+      const hub = new MemoryHub({ random: mulberry32(seed), loss: 0.3, duplicate: 0.3, reorder: true });
+      const [a, b] = [hub.link(), hub.link()] as const;
+      const got = inbox(b);
+      for (let i = 0; i < 40; i++) a.send(String(i));
+      hub.flush();
+      return got.join(",");
+    };
+    expect(run(1)).toBe(run(1));
+    expect(run(1)).not.toBe(run(2));
+  });
+
+  it("hands over one text at a time with step", () => {
+    const { hub, a, atB } = pair();
+    a.send("one");
+    a.send("two");
+    expect(hub.step()).toBe(1);
+    expect(atB).toEqual(["one"]);
+    expect(hub.step()).toBe(1);
+    expect(hub.step()).toBe(0);
+    expect(atB).toEqual(["one", "two"]);
+  });
+
+  it("forgets a waiting text with drop", () => {
+    const { hub, a, atB } = pair();
+    for (const text of ["one", "two", "three"]) a.send(text);
+    hub.drop(1);
+    hub.flush();
+    expect(atB).toEqual(["one", "three"]);
+    expect(hub.stats.lost).toBe(1);
+  });
+
+  it("refuses to drop a text that is not waiting", () => {
+    const { hub, a } = pair();
+    a.send("one");
+    for (const index of [-1, 1, 0.5, Number.NaN]) {
+      expect(() => hub.drop(index), String(index)).toThrow(/no waiting text/);
+    }
+  });
+
+  it("refuses a chance outside 0 to 1", () => {
+    for (const loss of [-0.1, 1.1, Number.NaN]) {
+      expect(() => new MemoryHub({ loss }), String(loss)).toThrow(/loss must be between 0 and 1/);
+    }
+    expect(() => new MemoryHub({ duplicate: 2 })).toThrow(/duplicate must be between 0 and 1/);
+  });
+
+  it("does not use up its random numbers when it is reliable", () => {
+    let used = 0;
+    const hub = new MemoryHub({ random: () => (used++, 0.5) });
+    const [a, b] = [hub.link(), hub.link()] as const;
+    inbox(b);
+    a.send("x");
+    hub.flush();
+    expect(used).toBe(0);
   });
 });
