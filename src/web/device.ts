@@ -29,6 +29,8 @@ export interface DeviceStats {
   refused: number;
   /** Messages for another device, which this one heard because the channel reaches everyone. */
   addressedElsewhere: number;
+  /** Messages for this device that changed nothing because the change could not be saved. */
+  notSaved: number;
   /** Why the last refused text was refused. */
   lastRefusal: string | undefined;
 }
@@ -59,13 +61,17 @@ function describe(error: unknown): string {
  * something different sends its checklist, and the two merge. Nothing here assumes a
  * message arrives, or arrives once, or in order, so a device that was away, or a
  * message that was lost, is put right by the next greeting.
+ *
+ * A change that arrives from another device and cannot be saved is left out, and does not
+ * throw: `failure` says why, and the change comes again once there is room. A change made
+ * on this device that cannot be saved does throw, to whoever made it.
  */
 export class Device {
   readonly id: string;
   /** How loading what was saved went, and what each copy was like. */
   readonly loaded: LoadResult;
   /** What has become of the texts that reached this device. */
-  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, lastRefusal: undefined };
+  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, notSaved: 0, lastRefusal: undefined };
 
   private readonly peer: Peer;
   private readonly copies: StorageStore[];
@@ -111,7 +117,15 @@ export class Device {
       return;
     }
     this.stats.handled++;
-    this.peer.receive(from, message);
+    try {
+      this.peer.receive(from, message);
+    } catch (error) {
+      // A change that cannot be saved is not made (see `Peer`'s `onChange`), so the device is
+      // as it was. Nobody is waiting on the answer, and the other device sends again at its
+      // next greeting, so the failure is kept for `failure` rather than thrown into the link.
+      if (!(error instanceof SaveFailure)) throw error;
+      this.stats.notSaved++;
+    }
   }
 
   /** Tell every other device what this one has, by fingerprint. Costs one short message. */
