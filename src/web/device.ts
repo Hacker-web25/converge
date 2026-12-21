@@ -19,6 +19,11 @@ export interface DeviceOptions {
   readonly namespace?: string;
   /** What the device's clock reads. Default `Date.now`. */
   readonly now?: WallClock;
+  /**
+   * Called once, when another device is found to have the same name as this one. See `Device.clashed`.
+   * The page should close this device and make another under a new name.
+   */
+  readonly onClash?: () => void;
 }
 
 /** What a device has done with the texts that reached it. */
@@ -31,6 +36,8 @@ export interface DeviceStats {
   addressedElsewhere: number;
   /** Messages for this device that changed nothing because the change could not be saved. */
   notSaved: number;
+  /** Messages that carried this device's own name, so came from another device with the same one. */
+  clashes: number;
   /** Why the last refused text was refused. */
   lastRefusal: string | undefined;
 }
@@ -71,18 +78,21 @@ export class Device {
   /** How loading what was saved went, and what each copy was like. */
   readonly loaded: LoadResult;
   /** What has become of the texts that reached this device. */
-  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, notSaved: 0, lastRefusal: undefined };
+  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, notSaved: 0, clashes: 0, lastRefusal: undefined };
 
   private readonly peer: Peer;
   private readonly copies: StorageStore[];
   private readonly link: Link;
   private readonly stopListening: () => void;
+  private readonly onClash: (() => void) | undefined;
   private lastFailure: string | undefined;
   private closed = false;
+  private clash = false;
 
   constructor(options: DeviceOptions) {
     this.id = options.id;
     this.link = options.link;
+    this.onClash = options.onClash;
     this.copies = deviceCopies(options.storage, options.namespace ?? "converge", options.id);
     this.loaded = loadChecklist(this.copies);
     const clock = new HybridClock(options.id, options.now);
@@ -93,9 +103,9 @@ export class Device {
     this.stopListening = this.link.listen((text) => this.hear(text));
   }
 
-  /** Put a message on the link. A closed device sends nothing. */
+  /** Put a message on the link. A closed device, or one that shares its name, sends nothing. */
   private send(to: string, message: SyncMessage): void {
-    if (this.closed) return;
+    if (this.closed || this.clash) return;
     this.link.send(encodeMessage({ from: this.id, to, message }));
   }
 
@@ -112,6 +122,19 @@ export class Device {
       return;
     }
     const { from, to, message } = decoded.envelope;
+    // A channel does not hand a device its own messages, so a message with this device's name
+    // on it was written by another device with the same name: two tabs that were given one id.
+    // They would write to the same copies in storage and take each other's changes for
+    // their own, so this one stops, and the page is told to take another name.
+    if (from === this.id) {
+      this.stats.clashes++;
+      if (!this.clash) {
+        this.clash = true;
+        this.onClash?.();
+      }
+      return;
+    }
+    if (this.clash) return;
     if (to !== EVERYONE && to !== this.id) {
       this.stats.addressedElsewhere++;
       return;
@@ -126,6 +149,15 @@ export class Device {
       if (!(error instanceof SaveFailure)) throw error;
       this.stats.notSaved++;
     }
+  }
+
+  /**
+   * True once another device has been heard using this device's name. From then on this device
+   * sends nothing and hears nothing; it can still be read and edited, but should be closed and
+   * replaced by one with a name of its own.
+   */
+  get clashed(): boolean {
+    return this.clash;
   }
 
   /** Tell every other device what this one has, by fingerprint. Costs one short message. */
