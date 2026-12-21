@@ -171,3 +171,44 @@ export class MemoryHub {
     return calls;
   }
 }
+
+/** The part of a `BroadcastChannel` that `BroadcastLink` uses, so a test can stand in for one. */
+export interface ChannelLike {
+  postMessage(message: unknown): void;
+  addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+  removeEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+  close(): void;
+}
+
+/**
+ * A link over a `BroadcastChannel`: every tab of the same site that opens a channel
+ * with the same name is on it. The browser delivers a text to each of the other
+ * tabs, never to the one that sent it, a little later.
+ *
+ * Only text is handed to a device. Anything else on the channel, from another
+ * script on the site or another version of the page, is ignored.
+ */
+export class BroadcastLink implements Link {
+  private closed = false;
+
+  constructor(private readonly channel: ChannelLike) {}
+
+  send(text: string): void {
+    if (this.closed) throw new Error("this link is closed");
+    this.channel.postMessage(text);
+  }
+
+  listen(handler: (text: string) => void): () => void {
+    const onMessage = (event: { readonly data: unknown }): void => {
+      if (typeof event.data === "string") handler(event.data);
+    };
+    this.channel.addEventListener("message", onMessage);
+    return () => this.channel.removeEventListener("message", onMessage);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.channel.close();
+  }
+}
