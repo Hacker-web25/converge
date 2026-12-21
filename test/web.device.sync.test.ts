@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Device } from "../src/web/device";
-import { MemoryHub } from "../src/web/link";
+import { MemoryHub, type Link } from "../src/web/link";
 import { encodeMessage } from "../src/web/wire";
 import { FakeStorage } from "./helpers/fake-storage";
 import { mulberry32, randomInt } from "./helpers/prng";
@@ -226,5 +226,58 @@ describe("a device and what reaches it", () => {
     const { stats } = get("phone");
     expect(stats.refused).toBeGreaterThan(0);
     expect(stats.handled + stats.refused + stats.addressedElsewhere).toBe(400);
+  });
+});
+
+describe("a device and the link it was given", () => {
+  function spy() {
+    const handlers = new Set<(text: string) => void>();
+    const log = { closes: 0 };
+    const link: Link = {
+      send: () => undefined,
+      listen: (handler) => {
+        handlers.add(handler);
+        return () => {
+          handlers.delete(handler);
+        };
+      },
+      close: () => {
+        log.closes++;
+      },
+    };
+    return { link, handlers, log };
+  }
+
+  it("listens as soon as it is made", () => {
+    const { link, handlers } = spy();
+    new Device({ id: "phone", storage: new FakeStorage(), link, now: () => T0 });
+    expect(handlers.size).toBe(1);
+  });
+
+  it("stops listening and closes the link, once, however often it is closed", () => {
+    const { link, handlers, log } = spy();
+    const device = new Device({ id: "phone", storage: new FakeStorage(), link, now: () => T0 });
+    device.close();
+    device.close();
+    expect(handlers.size).toBe(0);
+    expect(log.closes).toBe(1);
+  });
+
+  it("says what it has once after each kind of edit, and not otherwise", () => {
+    const hub = new MemoryHub();
+    const device = new Device({ id: "phone", storage: new FakeStorage(), link: hub.link(), now: () => T0 });
+    const sentAfter = (edit: () => void) => {
+      const before = hub.stats.sent;
+      edit();
+      return hub.stats.sent - before;
+    };
+    let id = "";
+    expect(sentAfter(() => (id = device.add("milk")))).toBe(1);
+    expect(sentAfter(() => device.setText(id, "oat milk"))).toBe(1);
+    expect(sentAfter(() => device.setDone(id, true))).toBe(1);
+    expect(sentAfter(() => device.remove(id))).toBe(1);
+    expect(sentAfter(() => device.restore(id))).toBe(1);
+    expect(sentAfter(() => void device.items())).toBe(0);
+    expect(sentAfter(() => device.greet())).toBe(1);
   });
 });

@@ -245,3 +245,49 @@ describe("a memory hub that is not reliable", () => {
     expect(used).toBe(0);
   });
 });
+
+describe("a memory hub and a link that has closed", () => {
+  it("does not count a text as lost for a link that has closed", () => {
+    const hub = new MemoryHub({ loss: 1 });
+    const sender = hub.link();
+    hub.link();
+    const leaves = hub.link();
+    sender.send("x");
+    leaves.close();
+    hub.flush();
+    expect(hub.stats.lost).toBe(1); // only the link that was still there
+  });
+
+  it("does not draw its chances for a link that has closed", () => {
+    let draws = 0;
+    const hub = new MemoryHub({
+      loss: 0.5,
+      duplicate: 0.5,
+      random: () => {
+        draws++;
+        return 0.99;
+      },
+    });
+    const sender = hub.link();
+    hub.link();
+    const leaves = hub.link();
+    sender.send("x");
+    leaves.close();
+    hub.flush();
+    expect(draws).toBe(2); // one for loss and one for a repeat, for the one link still there
+  });
+});
+
+describe("a memory hub that reorders", () => {
+  it("hands over the waiting text that its random number points at", () => {
+    const hub = new MemoryHub({ reorder: true, random: () => 0.5 });
+    const sender = hub.link();
+    const got: string[] = [];
+    hub.link().listen((text) => got.push(text));
+    for (const text of ["w", "x", "y", "z"]) sender.send(text);
+    hub.step(); // floor(0.5 * 4) = 2
+    hub.step(); // w x z waiting: floor(0.5 * 3) = 1
+    hub.step(); // w z waiting: floor(0.5 * 2) = 1
+    expect(got).toEqual(["y", "x", "z"]);
+  });
+});
