@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { mergeChecklists } from "../src/checklist";
 import { Device, SaveFailure } from "../src/web/device";
+import { MemoryHub } from "../src/web/link";
 import { FakeStorage } from "./helpers/fake-storage";
 
 const T0 = 1_700_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 
 function device(storage: FakeStorage, id = "phone", now = () => T0, namespace?: string) {
-  return new Device({ id, storage, now, ...(namespace === undefined ? {} : { namespace }) });
+  // Alone on a channel of its own: these tests are about the device and its storage.
+  const link = new MemoryHub().link();
+  return new Device({ id, storage, link, now, ...(namespace === undefined ? {} : { namespace }) });
 }
 
 const texts = (d: Device) => d.items().map((item) => item.text);
