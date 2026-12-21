@@ -1,4 +1,4 @@
-import type { ChecklistItem, ChecklistState } from "../checklist";
+import { mergeChecklists, type ChecklistItem, type ChecklistState } from "../checklist";
 import { HybridClock, type WallClock } from "../clock";
 import { digestOf } from "../digest";
 import { Peer, type SyncMessage } from "../peer";
@@ -24,6 +24,12 @@ export interface DeviceOptions {
    * The page should close this device and make another under a new name.
    */
   readonly onClash?: () => void;
+  /**
+   * A checklist to start with, on top of whatever was saved: the two are merged, and the
+   * result is saved before the device is made. This is how a device that had to take a new
+   * name keeps what the old one had. If it cannot be saved, the constructor throws a `SaveFailure`.
+   */
+  readonly initial?: ChecklistState;
 }
 
 /** What a device has done with the texts that reached it. */
@@ -95,9 +101,12 @@ export class Device {
     this.onClash = options.onClash;
     this.copies = deviceCopies(options.storage, options.namespace ?? "converge", options.id);
     this.loaded = loadChecklist(this.copies);
+    const start = options.initial ? mergeChecklists(this.loaded.state, options.initial) : this.loaded.state;
+    // Saved first, like every other change: a device never shows what it could not keep.
+    if (digestOf(start) !== digestOf(this.loaded.state)) this.save(start);
     const clock = new HybridClock(options.id, options.now);
     this.peer = new Peer(options.id, clock, (to, message) => this.send(to, message), {
-      state: this.loaded.state,
+      state: start,
       onChange: (state) => this.save(state),
     });
     this.stopListening = this.link.listen((text) => this.hear(text));
