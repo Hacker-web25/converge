@@ -21,6 +21,18 @@ export interface DeviceOptions {
   readonly now?: WallClock;
 }
 
+/** What a device has done with the texts that reached it. */
+export interface DeviceStats {
+  /** Messages that were for this device and were handled. */
+  handled: number;
+  /** Texts that were not a sync message, and so were thrown away. */
+  refused: number;
+  /** Messages for another device, which this one heard because the channel reaches everyone. */
+  addressedElsewhere: number;
+  /** Why the last refused text was refused. */
+  lastRefusal: string | undefined;
+}
+
 /** A change was not made because it could not be saved. */
 export class SaveFailure extends Error {
   constructor(reason: string) {
@@ -52,6 +64,8 @@ export class Device {
   readonly id: string;
   /** How loading what was saved went, and what each copy was like. */
   readonly loaded: LoadResult;
+  /** What has become of the texts that reached this device. */
+  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, lastRefusal: undefined };
 
   private readonly peer: Peer;
   private readonly copies: StorageStore[];
@@ -79,11 +93,24 @@ export class Device {
     this.link.send(encodeMessage({ from: this.id, to, message }));
   }
 
-  /** Handle text that arrived on the link. */
+  /**
+   * Handle text that arrived on the link. The channel reaches every tab, and any
+   * script on the site can post to it, so anything may arrive: what is not a sync
+   * message, or is meant for another device, is counted and left alone.
+   */
   private hear(text: string): void {
     const decoded = decodeMessage(text);
-    if (!decoded.ok) return;
-    const { from, message } = decoded.envelope;
+    if (!decoded.ok) {
+      this.stats.refused++;
+      this.stats.lastRefusal = decoded.error;
+      return;
+    }
+    const { from, to, message } = decoded.envelope;
+    if (to !== EVERYONE && to !== this.id) {
+      this.stats.addressedElsewhere++;
+      return;
+    }
+    this.stats.handled++;
     this.peer.receive(from, message);
   }
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Device } from "../src/web/device";
 import { MemoryHub } from "../src/web/link";
+import { encodeMessage } from "../src/web/wire";
 import { FakeStorage } from "./helpers/fake-storage";
+import { mulberry32, randomInt } from "./helpers/prng";
 
 const T0 = 1_700_000_000_000;
 
@@ -149,5 +151,80 @@ describe("a closed device", () => {
     const { get } = room(["phone"]);
     get("phone").close();
     expect(() => get("phone").close()).not.toThrow();
+  });
+});
+
+describe("a device and what reaches it", () => {
+  const hello = (from: string, to: string, digest = "0123456789abcd") =>
+    encodeMessage({ from, to, message: { kind: "hello", digest } });
+
+  it("throws away text that is not a message, and says why", () => {
+    const { hub, get } = room(["phone"]);
+    const stranger = hub.link();
+    for (const text of ["", "hello", "{", '{"format":"other"}', "[1,2]"]) stranger.send(text);
+    hub.flush();
+    expect(get("phone").stats.refused).toBe(5);
+    expect(get("phone").stats.handled).toBe(0);
+    expect(get("phone").stats.lastRefusal).toBe("not an object"); // the reason for the last one, "[1,2]"
+  });
+
+  it("leaves a message for another device alone", () => {
+    const { hub, get } = room(["phone"]);
+    const stranger = hub.link();
+    stranger.send(hello("tablet", "laptop"));
+    hub.flush();
+    expect(get("phone").stats).toMatchObject({ handled: 0, addressedElsewhere: 1, refused: 0 });
+  });
+
+  it("handles a message for it, and one for everyone", () => {
+    const { hub, get } = room(["phone"]);
+    const stranger = hub.link();
+    stranger.send(hello("tablet", "phone"));
+    stranger.send(hello("tablet", "*"));
+    hub.flush();
+    expect(get("phone").stats).toMatchObject({ handled: 2, addressedElsewhere: 0 });
+  });
+
+  it("does not take a checklist meant for another device", () => {
+    const { hub, get } = room(["a", "b", "c"]);
+    get("a").add("from a");
+    hub.flush();
+    // b and c both heard a's greeting and answered it, but each answer was for a alone.
+    const { stats } = get("c");
+    expect(stats.handled).toBeGreaterThan(0);
+    expect(stats.addressedElsewhere).toBeGreaterThan(0);
+    expect(texts(get("c"))).toEqual(["from a"]);
+  });
+
+  it("survives damaged copies of real messages without a change to what it shows", () => {
+    const random = mulberry32(11);
+    const { hub, get } = room(["phone"]);
+    get("phone").add("milk");
+    get("phone").add("bread");
+    hub.flush();
+    const shown = texts(get("phone"));
+    const digest = get("phone").digest();
+    const real = [
+      encodeMessage({ from: "tablet", to: "phone", message: { kind: "state", state: get("phone").state, reply: true } }),
+      hello("tablet", "phone", digest),
+    ];
+    const stranger = hub.link();
+    for (let round = 0; round < 400; round++) {
+      const chars = [...real[round % real.length]!];
+      for (let n = 1 + randomInt(random, 3); n > 0; n--) {
+        const at = randomInt(random, chars.length);
+        const how = randomInt(random, 3);
+        if (how === 0) chars.splice(at, 1);
+        else if (how === 1) chars[at] = String.fromCharCode(32 + randomInt(random, 95));
+        else chars.splice(at, 0, String.fromCharCode(32 + randomInt(random, 95)));
+      }
+      stranger.send(chars.join(""));
+    }
+    expect(() => hub.flush()).not.toThrow();
+    expect(texts(get("phone"))).toEqual(shown);
+    expect(get("phone").digest()).toBe(digest);
+    const { stats } = get("phone");
+    expect(stats.refused).toBeGreaterThan(0);
+    expect(stats.handled + stats.refused + stats.addressedElsewhere).toBe(400);
   });
 });
