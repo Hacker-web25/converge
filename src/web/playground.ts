@@ -1,10 +1,10 @@
-import { compareItemIds, listItems, type ChecklistState } from "../checklist";
+import { listItems, type ChecklistState } from "../checklist";
 import { Cluster } from "../cluster";
 import type { NetworkOptions } from "../network";
-import { hasElement } from "../orset";
 import type { Peer } from "../peer";
 import { loadChecklist, type LoadOutcome, type LoadResult } from "../persist";
 import { MAX_TEXT_LENGTH, lengthOf, tooLongMessage } from "./itemtext";
+import { removedItems, type ItemView } from "./itemviews";
 import { COPIES, copyKey, deviceCopies, forgetDevice } from "./keys";
 import type { StorageLike } from "./storage-store";
 
@@ -25,11 +25,7 @@ export interface PlaygroundOptions {
   readonly network?: NetworkOptions;
 }
 
-export interface ItemView {
-  readonly id: string;
-  readonly text: string;
-  readonly done: boolean;
-}
+export type { ItemView };
 
 export interface DeviceView {
   readonly name: DeviceName;
@@ -129,15 +125,6 @@ function span(ms: number): string {
   if (ms < 60_000) return `${+(ms / 1_000).toFixed(1)} s`;
   if (ms < 3_600_000) return `${+(ms / 60_000).toFixed(1)} min`;
   return `${+(ms / 3_600_000).toFixed(1)} h`;
-}
-
-/** Items a device has the text of but no longer lists, as `restore` can bring them back. */
-function removedItems(state: ChecklistState): ItemView[] {
-  const gone: ItemView[] = [];
-  for (const [id, fields] of state.fields) {
-    if (!hasElement(state.items, id)) gone.push({ id, text: fields.text.value, done: fields.done.value });
-  }
-  return gone.sort((a, b) => compareItemIds(a.id, b.id));
 }
 
 /**

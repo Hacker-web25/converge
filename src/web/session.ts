@@ -1,8 +1,9 @@
 import type { ChecklistState } from "../checklist";
-import type { Claim, LockManagerLike } from "./claims";
+import { openTabNames, type Claim, type LockManagerLike } from "./claims";
 import { chooseName } from "./choose";
 import { Device, SaveFailure } from "./device";
 import { checkItemText } from "./itemtext";
+import { removedItems, type ItemView } from "./itemviews";
 import { forgetDevice } from "./keys";
 import type { Link } from "./link";
 import { adoptCopies, claimOrphans } from "./orphans";
@@ -44,6 +45,28 @@ export type Refusal =
 export type EditResult =
   | { readonly ok: true; readonly id: string }
   | { readonly ok: false; readonly refusal: Refusal; readonly message: string };
+
+/** Everything a page needs to draw a tab. */
+export interface TabView {
+  /** The name this tab's device goes by. */
+  readonly name: string;
+  /** What the tab shows: the items on the list, oldest first. */
+  readonly items: ItemView[];
+  /** Items that were removed here or elsewhere and can be restored, oldest first. */
+  readonly removed: ItemView[];
+  /** The first 8 hex digits of the fingerprint of everything the tab holds: equal lists, equal digits. */
+  readonly digest: string;
+  /** False when the browser would not keep the tab's list, so it is gone when the tab closes. */
+  readonly remembers: boolean;
+  /** The tabs that were closed whose lists this tab took over when it opened. */
+  readonly adopted: readonly string[];
+  /** Closed tabs whose saved list could not be read, and was left where it is. */
+  readonly unreadable: readonly string[];
+  /** Why the last change was not made or not kept, if it was not; gone once a change works. */
+  readonly error: string | undefined;
+  /** How many tabs are open, this one included, or undefined where the browser cannot say. */
+  readonly tabs: number | undefined;
+}
 
 const refused = (refusal: Refusal, message: string): EditResult => ({ ok: false, refusal, message });
 const done = (id: string): EditResult => ({ ok: true, id });
@@ -153,6 +176,11 @@ export class TabSession {
 
   private current: Device;
   private claim: Claim | undefined;
+  private closed = false;
+  private editError: string | undefined;
+  private tabCount: number | undefined;
+  private readonly listeners = new Set<() => void>();
+  private unwatch: () => void;
 
   private constructor(
     private readonly deps: TabDeps,
@@ -167,6 +195,7 @@ export class TabSession {
   ) {
     this.current = device;
     this.claim = claim;
+    this.unwatch = device.subscribe(() => this.notify());
   }
 
   /** The tab's device. Always read it from here: it can be replaced, as when a tab has to change its name. */
@@ -184,6 +213,17 @@ export class TabSession {
     return this.current.items().find((item) => item.id === id);
   }
 
+  /** Run an edit and remember how it went: a text that was too long or a change that was not kept is shown until a change works. */
+  private run(edit: () => EditResult): EditResult {
+    const before = this.editError;
+    const result = edit();
+    if (result.ok) this.editError = undefined;
+    else if (result.refusal === "too-long" || result.refusal === "not-saved") this.editError = result.message;
+    // An edit that worked has told the listeners already, through the device; an error appearing or going away has not.
+    if (this.editError !== before) this.notify();
+    return result;
+  }
+
   /** Make a change to the device. A change the browser would not keep is reported, and not made. */
   private change(make: () => string): EditResult {
     try {
@@ -196,50 +236,108 @@ export class TabSession {
 
   /** Add an item to the list. The text is trimmed, and must not be empty or too long. */
   add(typed: string): EditResult {
-    const check = checkItemText(typed);
-    if (!check.ok) return refused(check.problem, check.message);
-    return this.change(() => this.current.add(check.text));
+    return this.run(() => {
+      const check = checkItemText(typed);
+      if (!check.ok) return refused(check.problem, check.message);
+      return this.change(() => this.current.add(check.text));
+    });
   }
 
   /** Change an item's text. */
   setText(id: string, typed: string): EditResult {
-    const item = this.shown(id);
-    if (!item) return refused("missing", "That item is not on the list any more.");
-    const check = checkItemText(typed);
-    if (!check.ok) return refused(check.problem, check.message);
-    if (check.text === item.text) return refused("unchanged", "The item already says that.");
-    return this.change(() => (this.current.setText(id, check.text), id));
+    return this.run(() => {
+      const item = this.shown(id);
+      if (!item) return refused("missing", "That item is not on the list any more.");
+      const check = checkItemText(typed);
+      if (!check.ok) return refused(check.problem, check.message);
+      if (check.text === item.text) return refused("unchanged", "The item already says that.");
+      return this.change(() => (this.current.setText(id, check.text), id));
+    });
   }
 
   /** Tick or untick an item. */
   setDone(id: string, ticked: boolean): EditResult {
-    const item = this.shown(id);
-    if (!item) return refused("missing", "That item is not on the list any more.");
-    if (item.done === ticked) return refused("unchanged", ticked ? "The item is already ticked." : "The item is already unticked.");
-    return this.change(() => (this.current.setDone(id, ticked), id));
+    return this.run(() => {
+      const item = this.shown(id);
+      if (!item) return refused("missing", "That item is not on the list any more.");
+      if (item.done === ticked) return refused("unchanged", ticked ? "The item is already ticked." : "The item is already unticked.");
+      return this.change(() => (this.current.setDone(id, ticked), id));
+    });
   }
 
   /** Flip an item between ticked and not. */
   toggle(id: string): EditResult {
     const item = this.shown(id);
-    return item ? this.setDone(id, !item.done) : refused("missing", "That item is not on the list any more.");
+    return item ? this.setDone(id, !item.done) : this.run(() => refused("missing", "That item is not on the list any more."));
   }
 
   /** Take an item off the list. It can be restored. */
   remove(id: string): EditResult {
-    if (!this.shown(id)) return refused("missing", "That item is not on the list any more.");
-    return this.change(() => (this.current.remove(id), id));
+    return this.run(() => {
+      if (!this.shown(id)) return refused("missing", "That item is not on the list any more.");
+      return this.change(() => (this.current.remove(id), id));
+    });
   }
 
   /** Bring a removed item back, with the text and tick it had. */
   restore(id: string): EditResult {
-    if (!this.current.state.fields.has(id)) return refused("missing", "This tab has never heard of that item.");
-    if (this.shown(id)) return refused("unchanged", "That item is already on the list.");
-    return this.change(() => (this.current.restore(id), id));
+    return this.run(() => {
+      if (!this.current.state.fields.has(id)) return refused("missing", "This tab has never heard of that item.");
+      if (this.shown(id)) return refused("unchanged", "That item is already on the list.");
+      return this.change(() => (this.current.restore(id), id));
+    });
+  }
+
+  /** What a page needs to draw this tab, as it is now. */
+  view(): TabView {
+    const device = this.current;
+    return {
+      name: device.id,
+      items: device.items().map(({ id, text, done }) => ({ id, text, done })),
+      removed: removedItems(device.state),
+      digest: device.digest().slice(0, 8),
+      remembers: this.remembers,
+      adopted: this.adopted,
+      unreadable: this.unreadable,
+      error: this.editError ?? device.failure,
+      tabs: this.tabCount,
+    };
+  }
+
+  /** Call `listener` whenever `view()` may have changed. Returns a function that stops it. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    if (this.closed) return;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /**
+   * Ask the browser how many tabs are open, and tell the listeners if the number changed. A tab
+   * cannot be told when another one opens or closes, so the page asks now and then. Without
+   * locks, or where they cannot be listed, the number stays unknown.
+   */
+  async refreshTabs(): Promise<void> {
+    const locks = this.deps.locks;
+    if (!locks || !this.claim || this.closed) return;
+    const names = await openTabNames(locks);
+    if (this.closed) return;
+    const count = names === undefined ? undefined : new Set([...names, this.name]).size;
+    if (count === this.tabCount) return;
+    this.tabCount = count;
+    this.notify();
   }
 
   /** Close the device, let go of the name, and stop sharing. The tab's lists stay in storage for the next tab to take. */
   close(): void {
+    this.closed = true;
+    this.listeners.clear();
+    this.unwatch();
     this.current.close();
     this.claim?.release();
     this.claim = undefined;
