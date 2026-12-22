@@ -4,6 +4,7 @@ import type { NetworkOptions } from "../network";
 import { hasElement } from "../orset";
 import type { Peer } from "../peer";
 import { loadChecklist, type LoadOutcome, type LoadResult } from "../persist";
+import { MAX_TEXT_LENGTH, lengthOf, tooLongMessage } from "./itemtext";
 import { COPIES, copyKey, deviceCopies, forgetDevice } from "./keys";
 import type { StorageLike } from "./storage-store";
 
@@ -70,8 +71,7 @@ const MAX_FAILED_SAVES_PER_ADVANCE = 1000;
 /** How many log entries are kept. */
 export const LOG_LIMIT = 50;
 
-/** The longest item text, in characters. */
-export const MAX_TEXT_LENGTH = 200;
+export { MAX_TEXT_LENGTH };
 
 /** A device's storage refused a read or a write. */
 class StorageFailure extends Error {
@@ -196,9 +196,9 @@ export class Playground {
 
   /** The text is too long for an item: say so, and report that nothing changed. */
   private tooLong(text: string): boolean {
-    const length = [...text].length;
+    const length = lengthOf(text);
     if (length <= MAX_TEXT_LENGTH) return false;
-    this.fail(`An item can have at most ${MAX_TEXT_LENGTH} characters; this one has ${length}.`, undefined);
+    this.fail(tooLongMessage(length), undefined);
     return true;
   }
 
