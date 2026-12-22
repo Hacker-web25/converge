@@ -91,6 +91,7 @@ export class Device {
   private readonly link: Link;
   private readonly stopListening: () => void;
   private readonly onClash: (() => void) | undefined;
+  private readonly listeners = new Set<() => void>();
   private lastFailure: string | undefined;
   private closed = false;
   private clash = false;
@@ -140,6 +141,7 @@ export class Device {
       if (!this.clash) {
         this.clash = true;
         this.onClash?.();
+        this.notify();
       }
       return;
     }
@@ -149,6 +151,8 @@ export class Device {
       return;
     }
     this.stats.handled++;
+    const before = this.digest();
+    const failureBefore = this.lastFailure;
     try {
       this.peer.receive(from, message);
     } catch (error) {
@@ -158,6 +162,27 @@ export class Device {
       if (!(error instanceof SaveFailure)) throw error;
       this.stats.notSaved++;
     }
+    if (this.digest() !== before || this.lastFailure !== failureBefore) this.notify();
+  }
+
+  /**
+   * Call `listener` whenever what this device holds or says about itself changes: after an
+   * edit made here, after a message from another device that changed the list, after one
+   * that could not be saved (so `failure` changed), and when a second device with the
+   * same name is found. The listener is not called for an edit that was refused, or for a
+   * message that changed nothing. Returns a function that stops it. A closed device calls no
+   * listener. A listener that throws stops the call that was notifying it, so keep listeners short.
+   */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    if (this.closed) return;
+    for (const listener of [...this.listeners]) listener();
   }
 
   /**
@@ -178,6 +203,7 @@ export class Device {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.listeners.clear();
     this.stopListening();
     this.link.close();
   }
@@ -218,26 +244,31 @@ export class Device {
   add(text: string): string {
     const id = this.peer.add(text);
     this.greet();
+    this.notify();
     return id;
   }
 
   setText(id: string, text: string): void {
     this.peer.setText(id, text);
     this.greet();
+    this.notify();
   }
 
   setDone(id: string, done: boolean): void {
     this.peer.setDone(id, done);
     this.greet();
+    this.notify();
   }
 
   remove(id: string): void {
     this.peer.remove(id);
     this.greet();
+    this.notify();
   }
 
   restore(id: string): void {
     this.peer.restore(id);
     this.greet();
+    this.notify();
   }
 }
