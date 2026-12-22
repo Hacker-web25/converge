@@ -1,13 +1,23 @@
-import type { StorageLike } from "../../src/web/storage-store";
+import type { ListableStorage } from "../../src/web/storage-store";
 
 /** An in-memory stand-in for localStorage that can run out of room. */
-export class FakeStorage implements StorageLike {
+export class FakeStorage implements ListableStorage {
   readonly items = new Map<string, string>();
   writes = 0;
   /** Most characters all values may hold together. Unlimited by default. */
   quota = Number.POSITIVE_INFINITY;
   /** When set, every call throws this. */
   broken: Error | undefined;
+
+  get length(): number {
+    this.check();
+    return this.items.size;
+  }
+
+  key(index: number): string | null {
+    this.check();
+    return [...this.items.keys()][index] ?? null;
+  }
 
   getItem(key: string): string | null {
     this.check();

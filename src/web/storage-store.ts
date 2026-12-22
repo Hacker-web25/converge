@@ -11,6 +11,15 @@ export interface StorageLike {
 }
 
 /**
+ * A `StorageLike` whose keys can be listed, as a real `Storage` can. Finding the copies
+ * that closed tabs left behind needs this.
+ */
+export interface ListableStorage extends StorageLike {
+  readonly length: number;
+  key(index: number): string | null;
+}
+
+/**
  * One copy of a checklist, kept under one key of a `Storage`.
  *
  * `setItem` can throw, most often because the browser's quota is used up, and
@@ -39,8 +48,16 @@ export class StorageStore implements Store {
  * browsers, storage switched off), so the demo still works, without remembering
  * anything.
  */
-export class MemoryStorage implements StorageLike {
+export class MemoryStorage implements ListableStorage {
   private readonly items = new Map<string, string>();
+
+  get length(): number {
+    return this.items.size;
+  }
+
+  key(index: number): string | null {
+    return [...this.items.keys()][index] ?? null;
+  }
 
   getItem(key: string): string | null {
     return this.items.get(key) ?? null;
