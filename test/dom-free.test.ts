@@ -5,7 +5,7 @@ const srcDir = new URL("../src/", import.meta.url);
 const webDir = new URL("../src/web/", import.meta.url);
 
 /** The only files that may touch the page. Everything else is logic and runs anywhere. */
-const PAGE_FILES = new Set(["dom.ts", "render.ts", "app.ts", "main.ts"]);
+const PAGE_FILES = new Set(["dom.ts", "render.ts", "app.ts", "main.ts", "tabpage.ts"]);
 
 const coreFiles = readdirSync(srcDir)
   .filter((name) => name.endsWith(".ts"))
