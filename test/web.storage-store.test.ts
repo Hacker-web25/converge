@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addItem, emptyChecklist, listItems } from "../src/checklist";
 import { HybridClock } from "../src/clock";
 import { loadChecklist, saveChecklist } from "../src/persist";
-import { MemoryStorage, StorageStore } from "../src/web/storage-store";
+import { MemoryStorage, PROBE_KEY, StorageStore, storageWorks, type StorageLike } from "../src/web/storage-store";
 import { FakeStorage } from "./helpers/fake-storage";
 
 describe("StorageStore", () => {
@@ -102,5 +102,44 @@ describe("MemoryStorage", () => {
     expect(store.read()).toBeUndefined();
     store.write("text");
     expect(store.read()).toBe("text");
+  });
+});
+
+describe("checking that a storage works", () => {
+  it("says yes for a storage that takes writes, and leaves nothing behind", () => {
+    const storage = new FakeStorage();
+    expect(storageWorks(storage)).toBe(true);
+    expect(storage.items.size).toBe(0);
+  });
+
+  it("says no when writes throw", () => {
+    const full = new FakeStorage();
+    full.quota = 0;
+    expect(storageWorks(full)).toBe(false);
+    const off = new FakeStorage();
+    off.broken = new Error("SecurityError");
+    expect(storageWorks(off)).toBe(false);
+  });
+
+  it("says no when the write works but taking it away does not", () => {
+    const storage: StorageLike = {
+      getItem: () => null,
+      setItem: () => undefined,
+      removeItem: () => {
+        throw new Error("cannot remove");
+      },
+    };
+    expect(storageWorks(storage)).toBe(false);
+  });
+
+  it("does not touch a value that was already stored under another key", () => {
+    const storage = new FakeStorage();
+    storage.setItem("converge:phone:0", "keep me");
+    storageWorks(storage);
+    expect(storage.getItem("converge:phone:0")).toBe("keep me");
+  });
+
+  it("uses the key the page has always used for its probe", () => {
+    expect(PROBE_KEY).toBe("converge:probe");
   });
 });

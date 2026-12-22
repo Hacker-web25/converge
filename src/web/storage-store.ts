@@ -71,3 +71,20 @@ export class MemoryStorage implements ListableStorage {
     this.items.delete(key);
   }
 }
+
+/** The key a probe writes, and removes again at once. */
+export const PROBE_KEY = "converge:probe";
+
+/**
+ * Can the page really keep something in this storage? Some browsers hand one out and then
+ * refuse every write. A probe writes one value and takes it away, and leaves nothing behind.
+ */
+export function storageWorks(storage: StorageLike): boolean {
+  try {
+    storage.setItem(PROBE_KEY, "1");
+    storage.removeItem(PROBE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
