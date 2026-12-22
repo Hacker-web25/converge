@@ -7,8 +7,8 @@
   "scripts": {
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/app.js",
-    "dev": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --sourcemap --outfile=web/dist/app.js --watch=forever --servedir=web --serve=8080"
+    "build": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/app.js && esbuild src/web/tabs-main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/tabs.js",
+    "dev": "esbuild app=src/web/main.ts tabs=src/web/tabs-main.ts --bundle --format=iife --target=es2022 --sourcemap --outdir=web/dist --watch=forever --servedir=web --serve=8080"
   },
   "license": "MIT",
   "devDependencies": {
