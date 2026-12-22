@@ -1,6 +1,8 @@
+import { emptyChecklist, mergeChecklists, type ChecklistState } from "../checklist";
+import { loadChecklist } from "../persist";
 import { claimName, type Claim, type LockManagerLike } from "./claims";
-import { storedDevices } from "./keys";
-import type { ListableStorage } from "./storage-store";
+import { deviceCopies, storedDevices } from "./keys";
+import type { ListableStorage, StorageLike } from "./storage-store";
 import { isTabName } from "./tabname";
 
 /**
@@ -33,4 +35,37 @@ export async function claimOrphans(
     throw error;
   }
   return claims;
+}
+
+/** What was read from the lists that closed tabs left behind. */
+export interface Adoption {
+  /** Everything the readable lists held, merged into one. */
+  readonly state: ChecklistState;
+  /** The tabs whose lists were read and are in `state`. Once `state` is saved, their copies are no longer needed. */
+  readonly adopted: readonly string[];
+  /** The tabs that have something saved which could not be read at all. Their copies are not touched. */
+  readonly unreadable: readonly string[];
+}
+
+/**
+ * Read the saved lists of these tabs and merge them. Merging cannot lose an edit, and it
+ * does not matter in what order the lists are merged or how often. A list with one damaged
+ * copy is still read from its good copy. A list with no readable copy is reported and not
+ * counted as adopted, so that whoever uses the result does not throw away something that
+ * nobody could read. This only reads: nothing is written or deleted here.
+ */
+export function adoptCopies(storage: StorageLike, namespace: string, names: readonly string[]): Adoption {
+  let state = emptyChecklist();
+  const adopted: string[] = [];
+  const unreadable: string[] = [];
+  for (const name of names) {
+    const loaded = loadChecklist(deviceCopies(storage, namespace, name));
+    if (loaded.outcome === "unreadable") {
+      unreadable.push(name);
+      continue;
+    }
+    state = mergeChecklists(state, loaded.state);
+    adopted.push(name);
+  }
+  return { state, adopted, unreadable };
 }

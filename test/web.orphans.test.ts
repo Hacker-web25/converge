@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { listItems, type ChecklistState } from "../src/checklist";
+import { digestOf } from "../src/digest";
 import { claimName, LOCK_PREFIX } from "../src/web/claims";
+import { Device } from "../src/web/device";
 import { copyKeys } from "../src/web/keys";
-import { claimOrphans } from "../src/web/orphans";
+import { MemoryHub } from "../src/web/link";
+import { adoptCopies, claimOrphans } from "../src/web/orphans";
 import { FakeLocks } from "./helpers/fake-locks";
 import { FakeStorage } from "./helpers/fake-storage";
 
@@ -80,5 +84,100 @@ describe("finding the lists that closed tabs left behind", () => {
     const storage = saved("tab-aaaaaa");
     storage.broken = new Error("storage is off");
     await expect(claimOrphans(storage, NS, new FakeLocks(), "tab-cccccc")).rejects.toThrow("storage is off");
+  });
+});
+
+describe("reading the lists that were left behind", () => {
+  const T0 = 1_700_000_000_000;
+
+  /** A tab that was open, added these items, and was closed. */
+  function leftBehind(storage: FakeStorage, name: string, ...items: string[]): void {
+    const device = new Device({ id: name, storage, link: new MemoryHub().link(), namespace: NS, now: () => T0 });
+    for (const item of items) device.add(item);
+    device.close();
+  }
+
+  const texts = (state: ChecklistState) => listItems(state).map((item) => item.text);
+
+  it("merges the lists of every tab it is given", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk", "eggs");
+    leftBehind(storage, "tab-bbbbbb", "bread");
+    const got = adoptCopies(storage, NS, ["tab-aaaaaa", "tab-bbbbbb"]);
+    expect(texts(got.state).sort()).toEqual(["bread", "eggs", "milk"]);
+    expect(got.adopted).toEqual(["tab-aaaaaa", "tab-bbbbbb"]);
+    expect(got.unreadable).toEqual([]);
+  });
+
+  it("is an empty list when there are no tabs to read", () => {
+    const got = adoptCopies(new FakeStorage(), NS, []);
+    expect(texts(got.state)).toEqual([]);
+    expect(got.adopted).toEqual([]);
+  });
+
+  it("gives the same list whichever order the tabs come in", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk");
+    leftBehind(storage, "tab-bbbbbb", "bread");
+    const one = adoptCopies(storage, NS, ["tab-aaaaaa", "tab-bbbbbb"]).state;
+    const two = adoptCopies(storage, NS, ["tab-bbbbbb", "tab-aaaaaa"]).state;
+    expect(digestOf(one)).toBe(digestOf(two));
+  });
+
+  it("reads a list from its good copy when the other is damaged", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk");
+    storage.setItem(copyKeys(NS, "tab-aaaaaa")[0]!, "not a saved list");
+    const got = adoptCopies(storage, NS, ["tab-aaaaaa"]);
+    expect(texts(got.state)).toEqual(["milk"]);
+    expect(got.adopted).toEqual(["tab-aaaaaa"]);
+  });
+
+  it("does not count a list it could not read as adopted, and says which", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk");
+    leftBehind(storage, "tab-bbbbbb", "bread");
+    for (const key of copyKeys(NS, "tab-bbbbbb")) storage.setItem(key, "damaged");
+    const got = adoptCopies(storage, NS, ["tab-aaaaaa", "tab-bbbbbb"]);
+    expect(texts(got.state)).toEqual(["milk"]);
+    expect(got.adopted).toEqual(["tab-aaaaaa"]);
+    expect(got.unreadable).toEqual(["tab-bbbbbb"]);
+  });
+
+  it("writes nothing and deletes nothing", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk");
+    for (const key of copyKeys(NS, "tab-bbbbbb")) storage.setItem(key, "damaged");
+    const keys = new Map(storage.items);
+    const writes = storage.writes;
+    adoptCopies(storage, NS, ["tab-aaaaaa", "tab-bbbbbb"]);
+    expect(storage.writes).toBe(writes);
+    expect(new Map(storage.items)).toEqual(keys);
+  });
+
+  it("counts a name with nothing saved as adopted, with nothing to add", () => {
+    const got = adoptCopies(new FakeStorage(), NS, ["tab-aaaaaa"]);
+    expect(got.adopted).toEqual(["tab-aaaaaa"]);
+    expect(texts(got.state)).toEqual([]);
+  });
+
+  it("keeps removed items removed, and what was ticked ticked", () => {
+    const storage = new FakeStorage();
+    const device = new Device({ id: "tab-aaaaaa", storage, link: new MemoryHub().link(), namespace: NS, now: () => T0 });
+    const milk = device.add("milk");
+    device.add("eggs");
+    device.setDone(milk, true);
+    const eggs = device.items().find((item) => item.text === "eggs")!.id;
+    device.remove(eggs);
+    device.close();
+    const got = adoptCopies(storage, NS, ["tab-aaaaaa"]);
+    expect(listItems(got.state).map((item) => [item.text, item.done])).toEqual([["milk", true]]);
+  });
+
+  it("lets a storage that fails be heard", () => {
+    const storage = new FakeStorage();
+    leftBehind(storage, "tab-aaaaaa", "milk");
+    storage.broken = new Error("storage is off");
+    expect(() => adoptCopies(storage, NS, ["tab-aaaaaa"])).toThrow("storage is off");
   });
 });
