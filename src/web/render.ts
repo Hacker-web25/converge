@@ -1,5 +1,7 @@
 import { h, setAttr, setText } from "./dom";
-import { MAX_TEXT_LENGTH, type DeviceName, type DeviceView, type ItemView, type PlaygroundView } from "./playground";
+import { MAX_TEXT_LENGTH } from "./itemtext";
+import type { ItemView } from "./itemviews";
+import type { DeviceName, DeviceView, PlaygroundView } from "./playground";
 
 /** One thing in a list, found again by its id from one update to the next. */
 interface Keyed {
@@ -103,6 +105,47 @@ function updateRemovedRow(row: HTMLElement, item: ItemView): void {
   row.classList.toggle("done", item.done);
 }
 
+/** What a list of items needs to be drawn. */
+export interface ItemListView {
+  /** The items on the list, oldest first. */
+  readonly items: readonly ItemView[];
+  /** The items that were removed and can be restored, oldest first. */
+  readonly removed: readonly ItemView[];
+}
+
+/**
+ * The part of a page that shows a checklist: the items, the line that says there are none,
+ * and the removed items. It marks its controls with `data-action` (toggle, edit, remove,
+ * restore) for the page to act on, and draws nothing else, so a card for a device and a
+ * page for a tab can both use it.
+ */
+export interface ItemList {
+  /** What to put on the page, in this order. */
+  readonly nodes: HTMLElement[];
+  /** Bring the list up to date, leaving alone a row that is being typed in. */
+  update(view: ItemListView): void;
+}
+
+export function createItemList(label: string): ItemList {
+  const items = h("ul", { class: "items", "aria-label": label });
+  const empty = h("p", { class: "empty" }, "Nothing here yet. Add an item above.");
+  const gone = h("ul", { class: "gone-items" });
+  const goneTitle = h("summary", {});
+  const goneBox = h("details", { class: "removed", hidden: true }, goneTitle, gone);
+  const itemRows = new Map<string, HTMLElement>();
+  const goneRows = new Map<string, HTMLElement>();
+  return {
+    nodes: [items, empty, goneBox],
+    update(view) {
+      reconcile(items, itemRows, view.items, itemRow, updateItemRow);
+      setAttr(empty, "hidden", view.items.length > 0);
+      reconcile(gone, goneRows, view.removed, removedRow, updateRemovedRow);
+      setAttr(goneBox, "hidden", view.removed.length === 0);
+      setText(goneTitle, `Recently removed (${view.removed.length})`);
+    },
+  };
+}
+
 /** How far behind a restarted device's clock can be set, as the choices on the card. */
 export const CLOCK_CHOICES: readonly { label: string; behindMs: number }[] = [
   { label: "on time", behindMs: 0 },
@@ -115,11 +158,7 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
   const title = titleCase(device);
   const online = h("input", { type: "checkbox", class: "online", "data-action": "online", checked: true });
   const fingerprint = h("code", { class: "fingerprint" });
-  const items = h("ul", { class: "items", "aria-label": `${title}'s list` });
-  const empty = h("p", { class: "empty" }, "Nothing here yet. Add an item above.");
-  const gone = h("ul", { class: "gone-items" });
-  const goneTitle = h("summary", {});
-  const goneBox = h("details", { class: "removed", hidden: true }, goneTitle, gone);
+  const list = createItemList(`${title}'s list`);
   const clock = h(
     "select",
     { "data-action": "clock", "aria-label": `Clock when the ${device} restarts` },
@@ -148,9 +187,7 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
       }),
       h("button", { type: "submit" }, "Add"),
     ),
-    items,
-    empty,
-    goneBox,
+    ...list.nodes,
     h(
       "footer",
       { class: "tools" },
@@ -161,20 +198,13 @@ export function createDeviceCard(device: DeviceName): DeviceCard {
     ),
   );
 
-  const itemRows = new Map<string, HTMLElement>();
-  const goneRows = new Map<string, HTMLElement>();
-
   return {
     element,
     update(view) {
       if (online.checked !== view.online) online.checked = view.online;
       element.classList.toggle("offline", !view.online);
       setText(fingerprint, view.digest);
-      reconcile(items, itemRows, view.items, itemRow, updateItemRow);
-      setAttr(empty, "hidden", view.items.length > 0);
-      reconcile(gone, goneRows, view.removed, removedRow, updateRemovedRow);
-      setAttr(goneBox, "hidden", view.removed.length === 0);
-      setText(goneTitle, `Recently removed (${view.removed.length})`);
+      list.update(view);
     },
   };
 }
