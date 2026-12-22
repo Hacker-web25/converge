@@ -72,6 +72,29 @@ describe("the tab bundle", () => {
   });
 });
 
+describe("the two pages", () => {
+  const css = readFileSync(new URL("web/style.css", root), "utf8");
+
+  it("link to each other", () => {
+    expect(html).toContain('href="index.html"');
+    expect(demo).toContain('href="tabs.html"');
+  });
+
+  it("keep their links outside the part of the page the script draws", () => {
+    for (const page of [html, demo]) {
+      const app = page.indexOf('<div id="app"></div>');
+      expect(app).toBeGreaterThan(-1);
+      expect(page.indexOf('class="elsewhere"')).toBeGreaterThan(app);
+    }
+  });
+
+  it("have a style for each class the tab page puts on the screen", () => {
+    for (const name of ["tab-device", "tab-id", "tab-count", "tab-app", "elsewhere", "name"]) {
+      expect(css, name).toContain(`.${name}`);
+    }
+  });
+});
+
 describe("the tab page, as a browser runs it", () => {
   it("shows a tab with a name and an empty list", async () => {
     const { document } = (await open()).window;
