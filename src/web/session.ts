@@ -1,7 +1,8 @@
 import type { ChecklistState } from "../checklist";
 import type { Claim, LockManagerLike } from "./claims";
 import { chooseName } from "./choose";
-import { Device } from "./device";
+import { Device, SaveFailure } from "./device";
+import { checkItemText } from "./itemtext";
 import { forgetDevice } from "./keys";
 import type { Link } from "./link";
 import { adoptCopies, claimOrphans } from "./orphans";
@@ -25,6 +26,27 @@ export interface TabDeps {
   /** What the device's clock reads. Default `Date.now`. */
   readonly now?: () => number;
 }
+
+/** Why an edit was not made. */
+export type Refusal =
+  /** There was nothing to add or change to: the text was empty. */
+  | "empty"
+  /** The text is longer than an item may be. */
+  | "too-long"
+  /** The edit would change nothing: the item already says that, or is already in that state. */
+  | "unchanged"
+  /** The item is not there, or not in the state the edit needs: it was removed (or restored) in the meantime. */
+  | "missing"
+  /** The browser would not keep the change, so it was not made. */
+  | "not-saved";
+
+/** What an edit came to. `id` is the id of the item an `add` made. */
+export type EditResult =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly refusal: Refusal; readonly message: string };
+
+const refused = (refusal: Refusal, message: string): EditResult => ({ ok: false, refusal, message });
+const done = (id: string): EditResult => ({ ok: true, id });
 
 /** What a tab found in storage that tabs which are now closed had left. */
 interface Found {
@@ -155,6 +177,65 @@ export class TabSession {
   /** The name this tab's device goes by. */
   get name(): string {
     return this.current.id;
+  }
+
+  /** The item on this tab's list with this id, if it is there. */
+  private shown(id: string) {
+    return this.current.items().find((item) => item.id === id);
+  }
+
+  /** Make a change to the device. A change the browser would not keep is reported, and not made. */
+  private change(make: () => string): EditResult {
+    try {
+      return done(make());
+    } catch (error) {
+      if (error instanceof SaveFailure) return refused("not-saved", error.message);
+      throw error;
+    }
+  }
+
+  /** Add an item to the list. The text is trimmed, and must not be empty or too long. */
+  add(typed: string): EditResult {
+    const check = checkItemText(typed);
+    if (!check.ok) return refused(check.problem, check.message);
+    return this.change(() => this.current.add(check.text));
+  }
+
+  /** Change an item's text. */
+  setText(id: string, typed: string): EditResult {
+    const item = this.shown(id);
+    if (!item) return refused("missing", "That item is not on the list any more.");
+    const check = checkItemText(typed);
+    if (!check.ok) return refused(check.problem, check.message);
+    if (check.text === item.text) return refused("unchanged", "The item already says that.");
+    return this.change(() => (this.current.setText(id, check.text), id));
+  }
+
+  /** Tick or untick an item. */
+  setDone(id: string, ticked: boolean): EditResult {
+    const item = this.shown(id);
+    if (!item) return refused("missing", "That item is not on the list any more.");
+    if (item.done === ticked) return refused("unchanged", ticked ? "The item is already ticked." : "The item is already unticked.");
+    return this.change(() => (this.current.setDone(id, ticked), id));
+  }
+
+  /** Flip an item between ticked and not. */
+  toggle(id: string): EditResult {
+    const item = this.shown(id);
+    return item ? this.setDone(id, !item.done) : refused("missing", "That item is not on the list any more.");
+  }
+
+  /** Take an item off the list. It can be restored. */
+  remove(id: string): EditResult {
+    if (!this.shown(id)) return refused("missing", "That item is not on the list any more.");
+    return this.change(() => (this.current.remove(id), id));
+  }
+
+  /** Bring a removed item back, with the text and tick it had. */
+  restore(id: string): EditResult {
+    if (!this.current.state.fields.has(id)) return refused("missing", "This tab has never heard of that item.");
+    if (this.shown(id)) return refused("unchanged", "That item is already on the list.");
+    return this.change(() => (this.current.restore(id), id));
   }
 
   /** Close the device, let go of the name, and stop sharing. The tab's lists stay in storage for the next tab to take. */
