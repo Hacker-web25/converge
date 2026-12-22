@@ -7,6 +7,7 @@ import { removedItems, type ItemView } from "./itemviews";
 import { forgetDevice } from "./keys";
 import type { Link } from "./link";
 import { adoptCopies, claimOrphans } from "./orphans";
+import { NAME_KEY } from "./remembered";
 import { MemoryStorage, storageWorks, type ListableStorage, type StorageLike } from "./storage-store";
 
 /** The prefix of every key the tab page keeps its lists under. The demo page uses another, so the two never meet. */
@@ -66,6 +67,8 @@ export interface TabView {
   readonly error: string | undefined;
   /** How many tabs are open, this one included, or undefined where the browser cannot say. */
   readonly tabs: number | undefined;
+  /** The name this tab had before it had to change it, because another tab was using it too. */
+  readonly renamedFrom: string | undefined;
 }
 
 const refused = (refusal: Refusal, message: string): EditResult => ({ ok: false, refusal, message });
@@ -100,8 +103,9 @@ export class TabSession {
   static async open(deps: TabDeps): Promise<TabSession> {
     const chosen = await chooseName(deps.session, deps.locks, deps.random ?? Math.random);
     const found = await TabSession.collect(deps, chosen.name);
+    let tab: TabSession | undefined;
     try {
-      const { device, remembers } = TabSession.openDevice(deps, chosen.name, found.state);
+      const { device, remembers } = TabSession.openDevice(deps, chosen.name, found.state, () => tab?.nameClashed());
       // Only once the tab's own copies hold what was found is it safe to delete the copies it came from,
       // and only if those are real copies: a tab running on memory has saved nothing.
       if (remembers) {
@@ -114,7 +118,8 @@ export class TabSession {
         }
       }
       device.greet();
-      return new TabSession(deps, device, chosen.claim, remembers, found.adopted, found.unreadable);
+      tab = new TabSession(deps, device, chosen.claim, remembers, found.adopted, found.unreadable);
+      return tab;
     } catch (error) {
       chosen.claim?.release();
       throw error;
@@ -146,6 +151,7 @@ export class TabSession {
     deps: TabDeps,
     name: string,
     initial: ChecklistState | undefined,
+    onClash: () => void,
   ): { device: Device; remembers: boolean } {
     const make = (storage: ListableStorage): Device => {
       const link = deps.channel();
@@ -155,6 +161,7 @@ export class TabSession {
           storage,
           link,
           namespace: TAB_NAMESPACE,
+          onClash,
           ...(deps.now ? { now: deps.now } : {}),
           ...(initial ? { initial } : {}),
         });
@@ -177,6 +184,8 @@ export class TabSession {
   private current: Device;
   private claim: Claim | undefined;
   private closed = false;
+  private renaming: Promise<void> | undefined;
+  private renamedFrom: string | undefined;
   private editError: string | undefined;
   private tabCount: number | undefined;
   private readonly listeners = new Set<() => void>();
@@ -186,8 +195,7 @@ export class TabSession {
     private readonly deps: TabDeps,
     device: Device,
     claim: Claim | undefined,
-    /** False when the tab could not use the browser's storage, so what it holds is gone when it closes. */
-    readonly remembers: boolean,
+    private keeps: boolean,
     /** The tabs that were closed whose lists this tab took over when it opened. */
     readonly adopted: readonly string[],
     /** The closed tabs that have something saved which could not be read, and was left where it is. */
@@ -196,6 +204,11 @@ export class TabSession {
     this.current = device;
     this.claim = claim;
     this.unwatch = device.subscribe(() => this.notify());
+  }
+
+  /** False when the tab could not use the browser's storage, so what it holds is gone when it closes. */
+  get remembers(): boolean {
+    return this.keeps;
   }
 
   /** The tab's device. Always read it from here: it can be replaced, as when a tab has to change its name. */
@@ -296,11 +309,12 @@ export class TabSession {
       items: device.items().map(({ id, text, done }) => ({ id, text, done })),
       removed: removedItems(device.state),
       digest: device.digest().slice(0, 8),
-      remembers: this.remembers,
+      remembers: this.keeps,
       adopted: this.adopted,
       unreadable: this.unreadable,
       error: this.editError ?? device.failure,
       tabs: this.tabCount,
+      renamedFrom: this.renamedFrom,
     };
   }
 
@@ -330,6 +344,72 @@ export class TabSession {
     const count = names === undefined ? undefined : new Set([...names, this.name]).size;
     if (count === this.tabCount) return;
     this.tabCount = count;
+    this.notify();
+  }
+
+  /**
+   * Another tab is using this tab's name. The device has stopped sharing, so that the two do not
+   * take each other's changes for their own; this finds the tab a name of its own, and carries its
+   * list there. Both tabs find out, so both change theirs.
+   */
+  private nameClashed(): void {
+    if (this.closed || this.renaming) return;
+    this.renaming = this.rename().finally(() => {
+      this.renaming = undefined;
+    });
+  }
+
+  /** Whether the tab is changing its name. Resolves when it has. */
+  async renamed(): Promise<void> {
+    while (this.renaming) await this.renaming;
+  }
+
+  private async rename(): Promise<void> {
+    const old = this.current;
+    try {
+      // The name that was kept is the one that clashed: choosing again must not start from it.
+      this.deps.session.removeItem(NAME_KEY);
+    } catch {
+      // A name that cannot be forgotten is replaced when a new one is kept.
+    }
+    let chosen;
+    try {
+      chosen = await chooseName(this.deps.session, this.deps.locks, this.deps.random ?? Math.random);
+    } catch (error) {
+      this.fail(`could not take a new name: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    if (this.closed) {
+      chosen.claim?.release();
+      return;
+    }
+    let opened;
+    try {
+      // Read the list as it is now and switch in the same step, so that no edit falls between the two.
+      // The new device saves the list under its new name before it takes over; the old copies stay
+      // where they are, for the next tab to take over, as nobody else's list is lost by leaving them.
+      opened = TabSession.openDevice(this.deps, chosen.name, old.state, () => this.nameClashed());
+    } catch (error) {
+      chosen.claim?.release();
+      this.fail(`could not take a new name: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    const previous = this.claim;
+    this.unwatch();
+    this.current = opened.device;
+    this.claim = chosen.claim;
+    this.keeps = opened.remembers;
+    this.renamedFrom = old.id;
+    this.unwatch = opened.device.subscribe(() => this.notify());
+    previous?.release();
+    old.close();
+    opened.device.greet();
+    this.notify();
+    void this.refreshTabs();
+  }
+
+  private fail(message: string): void {
+    this.editError = message;
     this.notify();
   }
 
