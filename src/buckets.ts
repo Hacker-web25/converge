@@ -1,4 +1,4 @@
-import { bundleLines } from "./bundles";
+import { bundleLines, restrictTo } from "./bundles";
 import type { ChecklistState } from "./checklist";
 import { fingerprintOf, hash53 } from "./digest";
 import { byCode } from "./order";
@@ -96,4 +96,18 @@ export function differingBuckets(mine: string, theirs: string): number[] {
     if (mine.slice(at, at + FINGERPRINT_LENGTH) !== theirs.slice(at, at + FINGERPRINT_LENGTH)) differing.push(bucket);
   }
   return differing;
+}
+
+/**
+ * The items of a checklist that are in the given groups, when its items are sorted
+ * into `count` groups, as a checklist that stands on its own (see `restrictTo`).
+ * Groups that do not exist, or hold nothing, add nothing.
+ */
+export function itemsInBuckets(state: ChecklistState, count: number, buckets: Iterable<number>): ChecklistState {
+  const wanted = new Set(buckets);
+  const ids = new Set<string>();
+  for (const id of bundleLines(state).keys()) {
+    if (wanted.has(bucketOf(id, count))) ids.add(id);
+  }
+  return restrictTo(state, ids);
 }
