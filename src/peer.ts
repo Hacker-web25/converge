@@ -16,7 +16,7 @@ import {
 import type { HybridClock } from "./clock";
 import { digestOf } from "./digest";
 import type { NodeId } from "./network";
-import { splitState } from "./pieces";
+import { bucketRuns, splitState } from "./pieces";
 
 /**
  * What devices say to each other.
@@ -31,7 +31,9 @@ import { splitState } from "./pieces";
  * - `slice` carries the sender's items from the groups named in `buckets` that
  *   differ between the two devices, and asks for the receiver's items from the
  *   same groups. Only the items of those groups are sent, so a long list that
- *   differs in a few places costs a few groups, not the whole list.
+ *   differs in a few places costs a few groups, not the whole list. When the
+ *   groups that differ hold more items than `PeerOptions.pieceSize`, they go in
+ *   several slices, each naming and carrying whole groups.
  * - `state` carries a checklist. When `reply` is true the sender also wants the
  *   receiver's checklist back, or rather whatever of it the sender lacks. A `state` is
  *   normally a whole checklist, and a reply to one is only the items the sender does not
@@ -247,7 +249,13 @@ export class Peer {
       this.send(from, { kind: "state", state: this.state, reply: true });
       return;
     }
-    this.send(from, { kind: "slice", count, buckets: differing, state: itemsInBuckets(this.state, count, differing) });
+    // The items of the differing groups go in slices of about `pieceSize` items, each naming
+    // only the groups it carries. A group is never cut, because the receiver answers a slice
+    // with its own items from the groups named, and can only tell which of them the sender
+    // lacks if it has been given the sender's whole group.
+    for (const buckets of bucketRuns(this.state, count, differing, this.pieceSize)) {
+      this.send(from, { kind: "slice", count, buckets, state: itemsInBuckets(this.state, count, buckets) });
+    }
   }
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
