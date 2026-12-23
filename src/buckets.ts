@@ -31,6 +31,11 @@ export function bucketCount(items: number): number {
   return count;
 }
 
+/** True for a number of groups a device could have asked for: a whole number from 1 up to the most. */
+export function isBucketCount(count: number): boolean {
+  return Number.isSafeInteger(count) && count >= 1 && count <= MAX_BUCKETS;
+}
+
 /**
  * Which of `count` groups an item belongs to, from its id alone.
  *

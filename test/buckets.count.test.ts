@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_BUCKETS, MIN_BUCKETS, bucketCount, bucketOf } from "../src/buckets";
+import { MAX_BUCKETS, MIN_BUCKETS, bucketCount, bucketOf, isBucketCount } from "../src/buckets";
 import { listOf } from "./helpers/lists";
 
 describe("bucketCount", () => {
@@ -96,6 +96,18 @@ describe("bucketOf", () => {
   it("refuses a count that is not a whole number of 1 or more", () => {
     for (const bad of [0, -3, 2.5, Number.NaN]) {
       expect(() => bucketOf("x", bad), String(bad)).toThrow(RangeError);
+    }
+  });
+});
+
+describe("isBucketCount", () => {
+  it("accepts whole numbers from 1 up to the most", () => {
+    for (const count of [1, 2, 3, 8, 100, MAX_BUCKETS - 1, MAX_BUCKETS]) expect(isBucketCount(count), String(count)).toBe(true);
+  });
+
+  it("refuses anything else", () => {
+    for (const count of [0, -1, MAX_BUCKETS + 1, 1.5, 8.000001, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_VALUE]) {
+      expect(isBucketCount(count), String(count)).toBe(false);
     }
   });
 });

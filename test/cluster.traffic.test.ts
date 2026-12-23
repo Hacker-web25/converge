@@ -6,9 +6,9 @@ import { mulberry32 } from "./helpers/prng";
 const SLOW_TEST_MS = 60_000;
 
 describe("sync traffic", () => {
-  it("starts with no messages of either kind", () => {
+  it("starts with no messages of any kind", () => {
     const cluster = new Cluster(["a", "b"], mulberry32(1));
-    expect(cluster.sentByKind).toEqual({ hello: 0, state: 0 });
+    expect(cluster.sentByKind).toEqual({ hello: 0, state: 0, summary: 0, slice: 0 });
   });
 
   it("counts every message the peers send, and the kinds add up to the network's total", () => {

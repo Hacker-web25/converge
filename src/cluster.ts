@@ -35,7 +35,7 @@ export class Cluster {
    * few bytes; a `state` carries a whole checklist, so this shows how much sync
    * traffic is real work.
    */
-  readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0 };
+  readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0, summary: 0, slice: 0 };
   private readonly byId = new Map<NodeId, Peer>();
   private readonly nextHello = new Map<NodeId, number>();
   private readonly gossipEvery: number;

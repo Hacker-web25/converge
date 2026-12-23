@@ -1,3 +1,4 @@
+import { FINGERPRINT_LENGTH, bucketCount, bucketDigests, differingBuckets, isBucketCount, itemsInBuckets } from "./buckets";
 import { itemCount, withoutKnown } from "./bundles";
 import {
   addItem,
@@ -21,6 +22,14 @@ import type { NodeId } from "./network";
  *
  * - `hello` carries only a digest. It is cheap, and lets the receiver see
  *   whether the sender already has the same checklist.
+ * - `summary` is how a device with a long list says what it has, without sending
+ *   the list: its items sorted into `count` groups (see `bucketCount`), and one
+ *   fingerprint for each group, written one after another in `digests`. The
+ *   receiver compares them with its own and answers with a `slice`.
+ * - `slice` carries the sender's items from the groups named in `buckets` that
+ *   differ between the two devices, and asks for the receiver's items from the
+ *   same groups. Only the items of those groups are sent, so a long list that
+ *   differs in a few places costs a few groups, not the whole list.
  * - `state` carries a checklist. When `reply` is true the sender also wants the
  *   receiver's checklist back, or rather whatever of it the sender lacks. A `state` is
  *   normally a whole checklist, and a reply to one is only the items the sender does not
@@ -29,7 +38,14 @@ import type { NodeId } from "./network";
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
-  | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean };
+  | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
+  | { readonly kind: "summary"; readonly count: number; readonly digests: string }
+  | {
+      readonly kind: "slice";
+      readonly count: number;
+      readonly buckets: readonly number[];
+      readonly state: ChecklistState;
+    };
 
 /** How a peer puts a message on the network. */
 export type SendFn = (to: NodeId, message: SyncMessage) => void;
@@ -62,7 +78,16 @@ export interface PeerOptions {
    * offer it again at its next greeting.
    */
   readonly onChange?: (state: ChecklistState) => void;
+  /**
+   * A list with up to this many items is sent whole when another device is found to
+   * differ; a longer one is compared group by group first. A whole list that short is
+   * about as small as the fingerprints would be, and it saves a round trip. Default 64.
+   */
+  readonly wholeStateUpTo?: number;
 }
+
+/** The default for `PeerOptions.wholeStateUpTo`. */
+export const WHOLE_STATE_UP_TO = 64;
 
 /**
  * One device in the system: its copy of the checklist and its clock.
@@ -76,6 +101,7 @@ export class Peer {
   state: ChecklistState = emptyChecklist();
 
   private readonly onChange: ((state: ChecklistState) => void) | undefined;
+  private readonly wholeStateUpTo: number;
 
   constructor(
     readonly id: NodeId,
@@ -84,6 +110,10 @@ export class Peer {
     options: PeerOptions = {},
   ) {
     this.onChange = options.onChange;
+    this.wholeStateUpTo = options.wholeStateUpTo ?? WHOLE_STATE_UP_TO;
+    if (!Number.isSafeInteger(this.wholeStateUpTo) || this.wholeStateUpTo < 0) {
+      throw new RangeError(`wholeStateUpTo must be a whole number, 0 or more, got ${this.wholeStateUpTo}`);
+    }
     if (options.state) {
       this.state = options.state;
       const newest = latestStamp(options.state);
@@ -137,19 +167,39 @@ export class Peer {
 
   /** Handle a message from another device. */
   receive(from: NodeId, message: SyncMessage): void {
-    if (message.kind === "hello") {
-      // Same fingerprint means same checklist, so there is nothing to send.
-      if (message.digest !== this.digest()) {
-        this.send(from, { kind: "state", state: this.state, reply: true });
-      }
+    switch (message.kind) {
+      case "hello":
+        this.onHello(from, message.digest);
+        return;
+      case "state":
+        this.onState(from, message);
+        return;
+      case "summary":
+        this.onSummary(from, message.count, message.digests);
+        return;
+      case "slice":
+        this.onSlice(from, message.count, message.buckets, message.state);
+        return;
+    }
+  }
+
+  private onHello(from: NodeId, digest: string): void {
+    // Same fingerprint means same checklist, so there is nothing to send.
+    if (digest === this.digest()) return;
+    const items = itemCount(this.state);
+    if (items <= this.wholeStateUpTo) {
+      this.send(from, { kind: "state", state: this.state, reply: true });
       return;
     }
+    // A long list is not sent to find out how it differs: say what is in each group instead.
+    const count = bucketCount(items);
+    this.send(from, { kind: "summary", count, digests: bucketDigests(this.state, count) });
+  }
 
-    // A whole checklist: merge it in. Merging is safe to repeat and to do out of
+  private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
+    // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm.
-    const merged = syncChecklist(this.state, message.state, this.clock);
-    // A duplicate or out-of-date message changes nothing, so it costs no save.
-    if (digestOf(merged) !== digestOf(this.state)) this.commit(merged);
+    const merged = this.merge(message.state);
     // Answer only if the sender asked and this device has something it lacks. The sender's
     // whole checklist is in hand, so what it lacks is known exactly, and that is all that
     // goes back: the items it has never heard of, and the ones it holds older.
@@ -157,5 +207,31 @@ export class Peer {
       const news = withoutKnown(merged, message.state);
       if (itemCount(news) > 0) this.send(from, { kind: "state", state: news, reply: false });
     }
+  }
+
+  private onSummary(from: NodeId, count: number, digests: string): void {
+    // A summary that does not make sense is not answered. A device that reads text off a
+    // channel has already refused it; this is for a message that arrives some other way.
+    if (!isBucketCount(count) || digests.length !== count * FINGERPRINT_LENGTH) return;
+    const differing = differingBuckets(bucketDigests(this.state, count), digests);
+    if (differing.length === 0) return;
+    this.send(from, { kind: "slice", count, buckets: differing, state: itemsInBuckets(this.state, count, differing) });
+  }
+
+  private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
+    const merged = this.merge(state);
+    if (!isBucketCount(count)) return;
+    // The sender's items from these groups are all in hand, so the answer is exactly what
+    // it lacks from them: this device's items in the same groups, less what it just sent.
+    const news = withoutKnown(itemsInBuckets(merged, count, buckets), state);
+    if (itemCount(news) > 0) this.send(from, { kind: "state", state: news, reply: false });
+  }
+
+  /** Merge a checklist, or a part of one, into this device's, saving first if that changes anything. */
+  private merge(received: ChecklistState): ChecklistState {
+    const merged = syncChecklist(this.state, received, this.clock);
+    // A duplicate or out-of-date message changes nothing, so it costs no save.
+    if (digestOf(merged) !== digestOf(this.state)) this.commit(merged);
+    return merged;
   }
 }

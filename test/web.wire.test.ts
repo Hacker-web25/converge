@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { addItem, emptyChecklist, setDone } from "../src/checklist";
+import { encodeChecklist } from "../src/codec";
 import { HybridClock } from "../src/clock";
+import { FINGERPRINT_LENGTH, MAX_BUCKETS } from "../src/buckets";
 import { digestOf } from "../src/digest";
 import type { SyncMessage } from "../src/peer";
 import { EVERYONE, decodeMessage, encodeMessage, type Envelope } from "../src/web/wire";
@@ -185,5 +187,132 @@ describe("a message that is not exactly what was written", () => {
     for (const text of ["", " ", "0", "true", "[]", "{}", '{"format":"converge-sync"}', "\u0000", "{".repeat(10_000)]) {
       expect(() => decodeMessage(text), text.slice(0, 20)).not.toThrow();
     }
+  });
+});
+
+describe("a summary on the wire", () => {
+  const digests = "0123456789abcd".repeat(8);
+  const summary: SyncMessage = { kind: "summary", count: 8, digests };
+
+  it("comes back as it was sent", () => {
+    expect(roundTrip({ from: "phone", to: "laptop", message: summary }).message).toEqual(summary);
+  });
+
+  it("is text with the layout written in the notes", () => {
+    const text = encodeMessage({ from: "phone", to: "laptop", message: summary });
+    expect(JSON.parse(text)).toEqual({
+      format: "converge-sync",
+      version: 1,
+      from: "phone",
+      to: "laptop",
+      kind: "summary",
+      count: 8,
+      digests,
+    });
+  });
+
+  it("is short next to a checklist of the same size, because it carries no items", () => {
+    expect(encodeMessage({ from: "a", to: "b", message: summary }).length).toBeLessThan(250);
+  });
+
+  it("can be as big as the most groups there are", () => {
+    const big: SyncMessage = { kind: "summary", count: MAX_BUCKETS, digests: "f".repeat(MAX_BUCKETS * FINGERPRINT_LENGTH) };
+    expect(roundTrip({ from: "a", to: "b", message: big }).message).toEqual(big);
+  });
+});
+
+describe("a slice on the wire", () => {
+  it("comes back with its groups and its items", () => {
+    const state = sample();
+    const message: SyncMessage = { kind: "slice", count: 16, buckets: [0, 5, 15], state };
+    const got = roundTrip({ from: "phone", to: "laptop", message }).message;
+    if (got.kind !== "slice") throw new Error("expected a slice");
+    expect([got.count, got.buckets]).toEqual([16, [0, 5, 15]]);
+    expect(digestOf(got.state)).toBe(digestOf(state));
+  });
+
+  it("is refused when its checklist is damaged, as a saved copy would be", () => {
+    const text = encodeMessage({ from: "a", to: "b", message: { kind: "slice", count: 8, buckets: [1], state: sample() } });
+    const object = JSON.parse(text) as Record<string, unknown>;
+    const result = decodeMessage(JSON.stringify({ ...object, state: (object.state as string).replace("milk", "mi1k") }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/^state: /);
+  });
+});
+
+describe("a summary or a slice that is not exactly what was written", () => {
+  const head = { format: "converge-sync", version: 1, from: "phone", to: "laptop" };
+  const digests = "0123456789abcd".repeat(8);
+  const summary: Record<string, unknown> = { ...head, kind: "summary", count: 8, digests };
+  const slice: Record<string, unknown> = {
+    ...head,
+    kind: "slice",
+    count: 8,
+    buckets: [2, 3],
+    state: encodeChecklist(sample()),
+  };
+
+  function refusedWith(object: Record<string, unknown>): string {
+    const result = decodeMessage(JSON.stringify(object));
+    expect(result.ok).toBe(false);
+    return result.ok ? "" : result.error;
+  }
+
+  it("is accepted when nothing is changed", () => {
+    expect(decodeMessage(JSON.stringify(summary)).ok).toBe(true);
+    expect(decodeMessage(JSON.stringify(slice)).ok).toBe(true);
+  });
+
+  it("is refused when a key is missing or one too many", () => {
+    for (const key of ["count", "digests"]) {
+      const { [key]: _gone, ...rest } = summary;
+      expect(refusedWith(rest), key).toBe(`${key} is missing`);
+    }
+    for (const key of ["count", "buckets", "state"]) {
+      const { [key]: _gone, ...rest } = slice;
+      expect(refusedWith(rest), key).toBe(`${key} is missing`);
+    }
+    expect(refusedWith({ ...summary, reply: true })).toBe("unexpected reply");
+    expect(refusedWith({ ...slice, digests })).toBe("unexpected digests");
+    expect(refusedWith({ ...slice, reply: false })).toBe("unexpected reply");
+  });
+
+  it("is refused when the count is not a whole number of groups, from 1 to the most", () => {
+    for (const count of [0, -8, 1.5, "8", null, MAX_BUCKETS + 1, 2 ** 60]) {
+      expect(refusedWith({ ...summary, count }), String(count)).toBe(`count must be a whole number from 1 to ${MAX_BUCKETS}`);
+      expect(refusedWith({ ...slice, count }), String(count)).toBe(`count must be a whole number from 1 to ${MAX_BUCKETS}`);
+    }
+  });
+
+  it("is refused when there is not a fingerprint for each group, or they are not hex", () => {
+    const expected = "digests must be 14 hex digits for each of the 8 groups";
+    for (const bad of ["", digests.slice(1), digests + "0", "0123456789ABCD".repeat(8), "0123456789abcg".repeat(8), 7, null]) {
+      expect(refusedWith({ ...summary, digests: bad }), String(bad)).toBe(expected);
+    }
+  });
+
+  it("is refused when the groups named are not groups, or not in order", () => {
+    const expected = "buckets must be whole numbers below count, each larger than the one before";
+    for (const buckets of [[8], [-1], [1.5], ["1"], [3, 3], [4, 2], [0, 9], [null]]) {
+      expect(refusedWith({ ...slice, buckets }), JSON.stringify(buckets)).toBe(expected);
+    }
+  });
+
+  it("is refused when it names no groups, more groups than there are, or something that is not a list", () => {
+    const expected = "buckets must be a list of group numbers, at least one and no more than the groups there are";
+    for (const buckets of [[], [0, 1, 2, 3, 4, 5, 6, 7, 7], "0,1", { 0: 1 }, null, 3]) {
+      expect(refusedWith({ ...slice, buckets }), JSON.stringify(buckets)).toBe(expected);
+    }
+  });
+
+  it("is refused when the state is not text, or not a checklist", () => {
+    expect(refusedWith({ ...slice, state: { not: "text" } })).toBe("state must be text");
+    expect(refusedWith({ ...slice, state: "{}" })).toMatch(/^state: /);
+  });
+
+  it("is refused when the kind is one that does not exist", () => {
+    expect(refusedWith({ ...summary, kind: "summery" })).toBe("unknown kind summery");
+    expect(refusedWith({ ...summary, kind: "__proto__" })).toBe("unknown kind __proto__");
+    expect(refusedWith({ ...summary, kind: 3 })).toBe("unknown kind 3");
   });
 });

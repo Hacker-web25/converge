@@ -1,3 +1,4 @@
+import { FINGERPRINT_LENGTH, MAX_BUCKETS } from "../buckets";
 import { decodeChecklist, encodeChecklist } from "../codec";
 import type { SyncMessage } from "../peer";
 
@@ -40,21 +41,45 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "hello", "digest": "14 hex digits" }
  *
- * and for a checklist:
+ * for a checklist, or a part of one:
  *
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "state", "reply": true or false, "state": text }
  *
+ * for the fingerprints of the groups a long list is sorted into:
+ *
+ *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
+ *     "kind": "summary", "count": groups, "digests": "14 hex digits for each group" }
+ *
+ * and for the items of the groups that differ:
+ *
+ *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
+ *     "kind": "slice", "count": groups, "buckets": [group numbers], "state": text }
+ *
  * where `state` is the checklist as `encodeChecklist` writes it, so it is read
- * back, and checked, by the same code that reads a saved copy.
+ * back, and checked, by the same code that reads a saved copy. A page from before
+ * `summary` and `slice` existed refuses them as an unknown kind, and goes on
+ * answering greetings with whole checklists.
  */
 export function encodeMessage(envelope: Envelope): string {
   const { from, to, message } = envelope;
   const head = { format: WIRE_FORMAT, version: WIRE_VERSION, from, to };
-  if (message.kind === "hello") {
-    return JSON.stringify({ ...head, kind: "hello", digest: message.digest });
+  switch (message.kind) {
+    case "hello":
+      return JSON.stringify({ ...head, kind: "hello", digest: message.digest });
+    case "state":
+      return JSON.stringify({ ...head, kind: "state", reply: message.reply, state: encodeChecklist(message.state) });
+    case "summary":
+      return JSON.stringify({ ...head, kind: "summary", count: message.count, digests: message.digests });
+    case "slice":
+      return JSON.stringify({
+        ...head,
+        kind: "slice",
+        count: message.count,
+        buckets: message.buckets,
+        state: encodeChecklist(message.state),
+      });
   }
-  return JSON.stringify({ ...head, kind: "state", reply: message.reply, state: encodeChecklist(message.state) });
 }
 
 /** What `decodeMessage` gives back: the message, or the first thing wrong with the text. */
@@ -68,6 +93,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const HELLO_KEYS = ["format", "version", "from", "to", "kind", "digest"];
 const STATE_KEYS = ["format", "version", "from", "to", "kind", "reply", "state"];
+const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "count", "digests"];
+const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets", "state"];
+
+const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
+  hello: HELLO_KEYS,
+  state: STATE_KEYS,
+  summary: SUMMARY_KEYS,
+  slice: SLICE_KEYS,
+};
 
 /** The first key that is missing or extra, as a reason, or undefined when the keys are exactly these. */
 function keyProblem(data: Record<string, unknown>, keys: readonly string[]): string | undefined {
@@ -106,8 +140,11 @@ export function decodeMessage(text: string): DecodedMessage {
   if (!isRecord(data)) return { ok: false, error: "not an object" };
   if (data.format !== WIRE_FORMAT) return { ok: false, error: "not a converge sync message" };
   if (data.version !== WIRE_VERSION) return { ok: false, error: `unknown version ${String(data.version)}` };
-  if (data.kind !== "hello" && data.kind !== "state") return { ok: false, error: `unknown kind ${String(data.kind)}` };
-  const extra = keyProblem(data, data.kind === "hello" ? HELLO_KEYS : STATE_KEYS);
+  if (typeof data.kind !== "string" || !Object.hasOwn(KEYS, data.kind)) {
+    return { ok: false, error: `unknown kind ${String(data.kind)}` };
+  }
+  const kind = data.kind as SyncMessage["kind"];
+  const extra = keyProblem(data, KEYS[kind]);
   if (extra !== undefined) return { ok: false, error: extra };
   const { from, to } = data;
   if (typeof from !== "string") return { ok: false, error: "from must be text" };
@@ -117,15 +154,60 @@ export function decodeMessage(text: string): DecodedMessage {
   // A message comes from one device. "*" is how a message is addressed to all of them.
   if (from === EVERYONE) return { ok: false, error: "from must be a device" };
 
-  if (data.kind === "hello") {
+  if (kind === "hello") {
     if (typeof data.digest !== "string" || !DIGEST.test(data.digest)) {
       return { ok: false, error: "digest must be 14 hex digits" };
     }
     return { ok: true, envelope: { from, to, message: { kind: "hello", digest: data.digest } } };
   }
+  if (kind === "summary" || kind === "slice") return decodeGroups(kind, data, from, to);
   if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
   if (typeof data.state !== "string") return { ok: false, error: "state must be text" };
   const state = decodeChecklist(data.state);
   if (!state.ok) return { ok: false, error: `state: ${state.error}` };
   return { ok: true, envelope: { from, to, message: { kind: "state", state: state.state, reply: data.reply } } };
+}
+
+/** The number of groups in a summary or a slice: a whole number from 1 up to the most. */
+function countProblem(count: unknown): string | undefined {
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > MAX_BUCKETS) {
+    return `count must be a whole number from 1 to ${MAX_BUCKETS}`;
+  }
+  return undefined;
+}
+
+/** Read what is particular to a summary or a slice, once the parts every message has have been checked. */
+function decodeGroups(
+  kind: "summary" | "slice",
+  data: Record<string, unknown>,
+  from: string,
+  to: string,
+): DecodedMessage {
+  const count = data.count;
+  const bad = countProblem(count);
+  if (bad !== undefined || typeof count !== "number") return { ok: false, error: bad ?? "count must be a number" };
+
+  if (kind === "summary") {
+    const digests = data.digests;
+    if (typeof digests !== "string" || digests.length !== count * FINGERPRINT_LENGTH || !/^[0-9a-f]*$/.test(digests)) {
+      return { ok: false, error: `digests must be ${FINGERPRINT_LENGTH} hex digits for each of the ${count} groups` };
+    }
+    return { ok: true, envelope: { from, to, message: { kind: "summary", count, digests } } };
+  }
+
+  const buckets = data.buckets;
+  if (!Array.isArray(buckets) || buckets.length === 0 || buckets.length > count) {
+    return { ok: false, error: "buckets must be a list of group numbers, at least one and no more than the groups there are" };
+  }
+  let last = -1;
+  for (const bucket of buckets) {
+    if (typeof bucket !== "number" || !Number.isSafeInteger(bucket) || bucket <= last || bucket >= count) {
+      return { ok: false, error: "buckets must be whole numbers below count, each larger than the one before" };
+    }
+    last = bucket;
+  }
+  if (typeof data.state !== "string") return { ok: false, error: "state must be text" };
+  const state = decodeChecklist(data.state);
+  if (!state.ok) return { ok: false, error: `state: ${state.error}` };
+  return { ok: true, envelope: { from, to, message: { kind: "slice", count, buckets: buckets as number[], state: state.state } } };
 }
