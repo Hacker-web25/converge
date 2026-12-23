@@ -1,4 +1,4 @@
-import type { ChecklistState } from "./checklist";
+import type { ChecklistState, ItemFields } from "./checklist";
 import { byCode } from "./order";
 import { tagOf } from "./orset";
 
@@ -61,4 +61,29 @@ const lines = new WeakMap<ChecklistState, ReadonlyMap<string, string>>();
 /** How many different items a checklist knows about, removed ones included. */
 export function itemCount(state: ChecklistState): number {
   return bundleLines(state).size;
+}
+
+/**
+ * The part of a checklist that belongs to the given items: their adds, the
+ * removals of those adds, and their registers.
+ *
+ * What comes back is a whole checklist in its own right, with every add backed by
+ * its registers and every removal by its add, so it can be saved, sent and read
+ * back like any other. Merging it into another checklist gives that checklist
+ * what it was missing about these items and changes nothing else.
+ */
+export function restrictTo(state: ChecklistState, ids: ReadonlySet<string>): ChecklistState {
+  const adds = new Map<string, string>();
+  for (const [tag, id] of state.items.adds) {
+    if (ids.has(id)) adds.set(tag, id);
+  }
+  const removed = new Set<string>();
+  for (const tag of state.items.removed) {
+    if (adds.has(tag)) removed.add(tag);
+  }
+  const fields = new Map<string, ItemFields>();
+  for (const [id, item] of state.fields) {
+    if (ids.has(id)) fields.set(id, item);
+  }
+  return { items: { adds, removed }, fields };
 }
