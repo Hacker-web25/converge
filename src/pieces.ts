@@ -1,5 +1,6 @@
 import type { ChecklistState } from "./checklist";
 import { bundleLines, restrictTo } from "./bundles";
+import { bucketOf } from "./buckets";
 import { byCode } from "./order";
 
 /**
@@ -25,4 +26,51 @@ export function splitState(state: ChecklistState, maxItems: number): ChecklistSt
     pieces.push(restrictTo(state, new Set(ids.slice(at, at + maxItems))));
   }
   return pieces;
+}
+
+/**
+ * Share out groups of items (see `bucketOf`) into runs, so that the items of each run
+ * come to at most `maxItems`, and say which groups are in each run.
+ *
+ * A group is never cut: a device that is told about a group has to be told about all of
+ * it, or it cannot say which items of the group the sender still lacks. A group that has
+ * more than `maxItems` items by itself is a run of its own. With groups sized for the
+ * length of the list (see `bucketCount`) that only happens when many ids fall into one
+ * group by chance, and the run is then a little over the size asked for, not split.
+ *
+ * `buckets` may be in any order and may repeat; each run lists its groups from the
+ * lowest, and runs come in order of their lowest group. Groups with no items go in
+ * whichever run is open.
+ */
+export function bucketRuns(
+  state: ChecklistState,
+  count: number,
+  buckets: Iterable<number>,
+  maxItems: number,
+): number[][] {
+  if (!Number.isInteger(maxItems) || maxItems < 1) {
+    throw new RangeError(`a run must hold a whole number of items, at least 1, got ${maxItems}`);
+  }
+  const wanted = [...new Set(buckets)].sort((a, b) => a - b);
+  const sizes = new Map<number, number>();
+  for (const id of bundleLines(state).keys()) {
+    const bucket = bucketOf(id, count);
+    sizes.set(bucket, (sizes.get(bucket) ?? 0) + 1);
+  }
+
+  const runs: number[][] = [];
+  let run: number[] = [];
+  let items = 0;
+  for (const bucket of wanted) {
+    const size = sizes.get(bucket) ?? 0;
+    if (run.length > 0 && items + size > maxItems) {
+      runs.push(run);
+      run = [];
+      items = 0;
+    }
+    run.push(bucket);
+    items += size;
+  }
+  if (run.length > 0) runs.push(run);
+  return runs;
 }
