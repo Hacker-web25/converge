@@ -31,7 +31,7 @@ export function canonicalForm(state: ChecklistState): string {
  * domain). It is plain JavaScript, so it behaves the same in Node and in a
  * browser.
  */
-function hash53(text: string): number {
+export function hash53(text: string): number {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
