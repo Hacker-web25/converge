@@ -45,6 +45,14 @@ export function hash53(text: string): number {
 }
 
 /**
+ * A fingerprint of any text: its 53-bit hash as 14 hex digits, padded with zeros
+ * on the left. The same text gives the same fingerprint on every device.
+ */
+export function fingerprintOf(text: string): string {
+  return hash53(text).toString(16).padStart(14, "0");
+}
+
+/**
  * A short fingerprint of a checklist state: 14 hex digits. Equal states always
  * give the same digest. Different states give different digests except for a
  * hash collision, which for 53 bits is about a 1 in 9 quadrillion chance for a
@@ -54,7 +62,7 @@ export function hash53(text: string): number {
 export function digestOf(state: ChecklistState): string {
   const known = digests.get(state);
   if (known !== undefined) return known;
-  const digest = hash53(canonicalForm(state)).toString(16).padStart(14, "0");
+  const digest = fingerprintOf(canonicalForm(state));
   digests.set(state, digest);
   return digest;
 }
