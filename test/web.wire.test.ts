@@ -192,7 +192,7 @@ describe("a message that is not exactly what was written", () => {
 
 describe("a summary on the wire", () => {
   const digests = "0123456789abcd".repeat(8);
-  const summary: SyncMessage = { kind: "summary", count: 8, digests };
+  const summary: SyncMessage = { kind: "summary", digest: "fedcba98765432", count: 8, digests };
 
   it("comes back as it was sent", () => {
     expect(roundTrip({ from: "phone", to: "laptop", message: summary }).message).toEqual(summary);
@@ -206,6 +206,7 @@ describe("a summary on the wire", () => {
       from: "phone",
       to: "laptop",
       kind: "summary",
+      digest: "fedcba98765432",
       count: 8,
       digests,
     });
@@ -216,7 +217,7 @@ describe("a summary on the wire", () => {
   });
 
   it("can be as big as the most groups there are", () => {
-    const big: SyncMessage = { kind: "summary", count: MAX_BUCKETS, digests: "f".repeat(MAX_BUCKETS * FINGERPRINT_LENGTH) };
+    const big: SyncMessage = { kind: "summary", digest: "fedcba98765432", count: MAX_BUCKETS, digests: "f".repeat(MAX_BUCKETS * FINGERPRINT_LENGTH) };
     expect(roundTrip({ from: "a", to: "b", message: big }).message).toEqual(big);
   });
 });
@@ -243,7 +244,7 @@ describe("a slice on the wire", () => {
 describe("a summary or a slice that is not exactly what was written", () => {
   const head = { format: "converge-sync", version: 1, from: "phone", to: "laptop" };
   const digests = "0123456789abcd".repeat(8);
-  const summary: Record<string, unknown> = { ...head, kind: "summary", count: 8, digests };
+  const summary: Record<string, unknown> = { ...head, kind: "summary", digest: "fedcba98765432", count: 8, digests };
   const slice: Record<string, unknown> = {
     ...head,
     kind: "slice",
@@ -264,7 +265,7 @@ describe("a summary or a slice that is not exactly what was written", () => {
   });
 
   it("is refused when a key is missing or one too many", () => {
-    for (const key of ["count", "digests"]) {
+    for (const key of ["digest", "count", "digests"]) {
       const { [key]: _gone, ...rest } = summary;
       expect(refusedWith(rest), key).toBe(`${key} is missing`);
     }
@@ -281,6 +282,12 @@ describe("a summary or a slice that is not exactly what was written", () => {
     for (const count of [0, -8, 1.5, "8", null, MAX_BUCKETS + 1, 2 ** 60]) {
       expect(refusedWith({ ...summary, count }), String(count)).toBe(`count must be a whole number from 1 to ${MAX_BUCKETS}`);
       expect(refusedWith({ ...slice, count }), String(count)).toBe(`count must be a whole number from 1 to ${MAX_BUCKETS}`);
+    }
+  });
+
+  it("is refused when the digest of the whole list is not a digest", () => {
+    for (const digest of ["", "fedcba9876543", "fedcba987654321", "FEDCBA98765432", "fedcba9876543g", 5, null]) {
+      expect(refusedWith({ ...summary, digest }), String(digest)).toBe("digest must be 14 hex digits");
     }
   });
 

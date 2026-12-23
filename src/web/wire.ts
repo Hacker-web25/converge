@@ -49,7 +49,8 @@ export interface Envelope {
  * for the fingerprints of the groups a long list is sorted into:
  *
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
- *     "kind": "summary", "count": groups, "digests": "14 hex digits for each group" }
+ *     "kind": "summary", "digest": "14 hex digits", "count": groups,
+ *     "digests": "14 hex digits for each group" }
  *
  * and for the items of the groups that differ:
  *
@@ -70,7 +71,13 @@ export function encodeMessage(envelope: Envelope): string {
     case "state":
       return JSON.stringify({ ...head, kind: "state", reply: message.reply, state: encodeChecklist(message.state) });
     case "summary":
-      return JSON.stringify({ ...head, kind: "summary", count: message.count, digests: message.digests });
+      return JSON.stringify({
+        ...head,
+        kind: "summary",
+        digest: message.digest,
+        count: message.count,
+        digests: message.digests,
+      });
     case "slice":
       return JSON.stringify({
         ...head,
@@ -93,7 +100,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const HELLO_KEYS = ["format", "version", "from", "to", "kind", "digest"];
 const STATE_KEYS = ["format", "version", "from", "to", "kind", "reply", "state"];
-const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "count", "digests"];
+const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "digest", "count", "digests"];
 const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets", "state"];
 
 const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
@@ -188,11 +195,14 @@ function decodeGroups(
   if (bad !== undefined || typeof count !== "number") return { ok: false, error: bad ?? "count must be a number" };
 
   if (kind === "summary") {
+    if (typeof data.digest !== "string" || !DIGEST.test(data.digest)) {
+      return { ok: false, error: "digest must be 14 hex digits" };
+    }
     const digests = data.digests;
     if (typeof digests !== "string" || digests.length !== count * FINGERPRINT_LENGTH || !/^[0-9a-f]*$/.test(digests)) {
       return { ok: false, error: `digests must be ${FINGERPRINT_LENGTH} hex digits for each of the ${count} groups` };
     }
-    return { ok: true, envelope: { from, to, message: { kind: "summary", count, digests } } };
+    return { ok: true, envelope: { from, to, message: { kind: "summary", digest: data.digest, count, digests } } };
   }
 
   const buckets = data.buckets;

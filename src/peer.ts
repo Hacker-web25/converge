@@ -23,9 +23,10 @@ import type { NodeId } from "./network";
  * - `hello` carries only a digest. It is cheap, and lets the receiver see
  *   whether the sender already has the same checklist.
  * - `summary` is how a device with a long list says what it has, without sending
- *   the list: its items sorted into `count` groups (see `bucketCount`), and one
- *   fingerprint for each group, written one after another in `digests`. The
- *   receiver compares them with its own and answers with a `slice`.
+ *   the list: the fingerprint of the whole list in `digest`, its items sorted into
+ *   `count` groups (see `bucketCount`), and one fingerprint for each group, written
+ *   one after another in `digests`. The receiver compares them with its own and
+ *   answers with a `slice`.
  * - `slice` carries the sender's items from the groups named in `buckets` that
  *   differ between the two devices, and asks for the receiver's items from the
  *   same groups. Only the items of those groups are sent, so a long list that
@@ -39,7 +40,12 @@ import type { NodeId } from "./network";
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
   | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
-  | { readonly kind: "summary"; readonly count: number; readonly digests: string }
+  | {
+      readonly kind: "summary";
+      readonly digest: string;
+      readonly count: number;
+      readonly digests: string;
+    }
   | {
       readonly kind: "slice";
       readonly count: number;
@@ -175,7 +181,7 @@ export class Peer {
         this.onState(from, message);
         return;
       case "summary":
-        this.onSummary(from, message.count, message.digests);
+        this.onSummary(from, message.digest, message.count, message.digests);
         return;
       case "slice":
         this.onSlice(from, message.count, message.buckets, message.state);
@@ -193,7 +199,7 @@ export class Peer {
     }
     // A long list is not sent to find out how it differs: say what is in each group instead.
     const count = bucketCount(items);
-    this.send(from, { kind: "summary", count, digests: bucketDigests(this.state, count) });
+    this.send(from, { kind: "summary", digest: this.digest(), count, digests: bucketDigests(this.state, count) });
   }
 
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
@@ -209,12 +215,21 @@ export class Peer {
     }
   }
 
-  private onSummary(from: NodeId, count: number, digests: string): void {
+  private onSummary(from: NodeId, digest: string, count: number, digests: string): void {
     // A summary that does not make sense is not answered. A device that reads text off a
     // channel has already refused it; this is for a message that arrives some other way.
     if (!isBucketCount(count) || digests.length !== count * FINGERPRINT_LENGTH) return;
     const differing = differingBuckets(bucketDigests(this.state, count), digests);
-    if (differing.length === 0) return;
+    if (differing.length === 0) {
+      // The same checklist as the sender's: a summary that was overtaken, or sent twice.
+      if (digest === this.digest()) return;
+      // Every group is the same, yet the checklists are not. The groups cover everything in a
+      // checklist that has items, so this is not a difference a slice can carry: it is a clash
+      // of fingerprints, or something in the checklist that no item owns. Whatever it is, the
+      // whole checklist settles it, and the sender merges and answers.
+      this.send(from, { kind: "state", state: this.state, reply: true });
+      return;
+    }
     this.send(from, { kind: "slice", count, buckets: differing, state: itemsInBuckets(this.state, count, differing) });
   }
 

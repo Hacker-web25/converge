@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { MIN_BUCKETS, bucketCount, bucketDigests, bucketOf, differingBuckets, itemsInBuckets } from "../src/buckets";
 import { itemCount } from "../src/bundles";
-import { HybridClock, Peer, type SyncMessage } from "../src/index";
+import { HybridClock, Peer, type ChecklistState, type SyncMessage } from "../src/index";
+import { digestOf } from "../src/digest";
 import { WHOLE_STATE_UP_TO } from "../src/peer";
 import { listOf } from "./helpers/lists";
 import { linkedPeers } from "./helpers/peers";
 
 type Slice = Extract<SyncMessage, { kind: "slice" }>;
 type Summary = Extract<SyncMessage, { kind: "summary" }>;
+
+/** The summary a device holding `state` would send, sorting its items into `count` groups. */
+function summaryOf(state: ChecklistState, count = bucketCount(itemCount(state))): Summary {
+  return { kind: "summary", digest: digestOf(state), count, digests: bucketDigests(state, count) };
+}
 
 /** A peer that records what it sends. */
 function recordingPeer(id: string, options = {}, wall = 1_000) {
@@ -99,17 +105,29 @@ describe("answering a summary", () => {
     laptop.peer.state = listOf(200, "laptop").state;
     phone.peer.state = listOf(200, "phone").state;
     const count = bucketCount(200);
-    phone.peer.receive("laptop", { kind: "summary", count, digests: bucketDigests(laptop.peer.state, count) });
+    phone.peer.receive("laptop", summaryOf(laptop.peer.state, count));
     const slice = phone.sent[0] as Slice;
     expect(slice.buckets).toEqual(differingBuckets(bucketDigests(phone.peer.state, count), bucketDigests(laptop.peer.state, count)));
     expect(slice.state.fields.size).toBe(itemCount(itemsInBuckets(phone.peer.state, count, slice.buckets)));
   });
 
-  it("does not answer when every group is the same", () => {
+  it("sends its whole checklist when every group is the same but the checklists are not", () => {
+    // A removal whose add is nowhere in the checklist cannot be made by any edit and is refused
+    // when a copy is read, but it is something no item owns, so no group's fingerprint shows it.
+    const phone = recordingPeer("phone");
+    const { state } = listOf(200, "laptop");
+    const odd = { ...state, items: { adds: state.items.adds, removed: new Set(["1:1:ghost"]) } };
+    phone.peer.state = odd;
+    const count = bucketCount(200);
+    expect(bucketDigests(odd, count)).toBe(bucketDigests(state, count));
+    phone.peer.receive("laptop", summaryOf(state, count));
+    expect(phone.sent).toEqual([{ kind: "state", state: odd, reply: true }]);
+  });
+
+  it("does not answer a summary of the same checklist, such as one that was overtaken or sent twice", () => {
     const phone = recordingPeer("phone");
     phone.peer.state = listOf(200, "laptop").state;
-    const count = bucketCount(200);
-    phone.peer.receive("laptop", { kind: "summary", count, digests: bucketDigests(phone.peer.state, count) });
+    phone.peer.receive("laptop", summaryOf(phone.peer.state));
     expect(phone.sent).toEqual([]);
   });
 
@@ -119,7 +137,7 @@ describe("answering a summary", () => {
     const other = listOf(10, "laptop").state;
     for (const count of [8, 16, 100]) {
       phone.sent.length = 0;
-      phone.peer.receive("laptop", { kind: "summary", count, digests: bucketDigests(other, count) });
+      phone.peer.receive("laptop", summaryOf(other, count));
       expect((phone.sent[0] as Slice).count).toBe(count);
     }
   });
@@ -130,7 +148,7 @@ describe("answering a summary", () => {
     const before = phone.peer.digest();
     const good = bucketDigests(listOf(10, "laptop").state, 8);
     const bad: [number, string][] = [[0, ""], [-8, good], [1.5, good], [8, good.slice(1)], [8, good + "0"], [MIN_BUCKETS * 1000, good]];
-    for (const [count, digests] of bad) phone.peer.receive("laptop", { kind: "summary", count, digests });
+    for (const [count, digests] of bad) phone.peer.receive("laptop", { ...summaryOf(listOf(10, "laptop").state), count, digests });
     expect(phone.sent).toEqual([]);
     expect(phone.peer.digest()).toBe(before);
   });
@@ -139,7 +157,7 @@ describe("answering a summary", () => {
     const phone = recordingPeer("phone");
     phone.peer.state = listOf(100, "phone").state;
     const before = phone.peer.state;
-    phone.peer.receive("laptop", { kind: "summary", count: 8, digests: bucketDigests(listOf(100, "laptop").state, 8) });
+    phone.peer.receive("laptop", summaryOf(listOf(100, "laptop").state, 8));
     expect(phone.peer.state).toBe(before);
   });
 });
