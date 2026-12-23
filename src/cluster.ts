@@ -1,8 +1,15 @@
 import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
-import { Peer, type SyncMessage } from "./peer";
+import { Peer, type PeerOptions, type SyncMessage } from "./peer";
 import { loadChecklist, saveChecklist } from "./persist";
 import type { Store } from "./store";
+
+/**
+ * The settings of a `Peer` that a cluster lets its caller choose, the same for every
+ * device. A cluster looks after the starting checklist and what happens on a change,
+ * since those are how devices keep their copies.
+ */
+export type ClusterPeerOptions = Omit<PeerOptions, "state" | "onChange">;
 
 export interface ClusterOptions extends NetworkOptions {
   /** On average, how often each peer greets a random other peer, in ms. Default 100. */
@@ -19,6 +26,11 @@ export interface ClusterOptions extends NetworkOptions {
    * whatever they already hold, and can be `restart`ed. Called once per device.
    */
   readonly storage?: (id: NodeId) => readonly Store[];
+  /**
+   * Settings for every device's `Peer`, such as when to send a whole list and how many
+   * items to send in a message. A restarted device gets the same ones.
+   */
+  readonly peer?: ClusterPeerOptions;
 }
 
 /**
@@ -43,6 +55,7 @@ export class Cluster {
   private readonly startWall: number;
   private readonly skews: Readonly<Record<NodeId, number>>;
   private readonly stores = new Map<NodeId, readonly Store[]>();
+  private readonly peerOptions: ClusterPeerOptions;
 
   constructor(
     ids: readonly NodeId[],
@@ -58,6 +71,7 @@ export class Cluster {
       throw new RangeError(`tickMs must be a whole number of at least 1, got ${this.tickMs}`);
     }
 
+    this.peerOptions = options.peer ?? {};
     this.network = new SimNetwork<SyncMessage>(random, options);
     this.startWall = options.startWall ?? 1_700_000_000_000;
     this.skews = options.skews ?? {};
@@ -84,8 +98,9 @@ export class Cluster {
       this.network.send(id, to, message);
     };
     const copies = this.stores.get(id);
-    if (!copies) return new Peer(id, clock, send);
+    if (!copies) return new Peer(id, clock, send, this.peerOptions);
     return new Peer(id, clock, send, {
+      ...this.peerOptions,
       state: loadChecklist(copies).state,
       onChange: (state) => saveChecklist(copies, state),
     });
