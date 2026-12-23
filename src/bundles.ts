@@ -87,3 +87,23 @@ export function restrictTo(state: ChecklistState, ids: ReadonlySet<string>): Che
   }
   return { items: { adds, removed }, fields };
 }
+
+/**
+ * The items of `state` that `known` does not already have exactly as they are:
+ * the ones `known` has never heard of, and the ones where any add, removal or
+ * register differs. Whole items are kept or left out, never cut in pieces, so
+ * the result is a checklist that stands on its own (see `restrictTo`).
+ *
+ * This is what a device sends back once it has seen another device's whole
+ * checklist: it knows exactly what the other side holds, so everything the other
+ * side already has can stay home. Merging the result into `known` gives the same
+ * checklist as merging all of `state` into it.
+ */
+export function withoutKnown(state: ChecklistState, known: ChecklistState): ChecklistState {
+  const theirs = bundleLines(known);
+  const wanted = new Set<string>();
+  for (const [id, line] of bundleLines(state)) {
+    if (theirs.get(id) !== line) wanted.add(id);
+  }
+  return restrictTo(state, wanted);
+}
