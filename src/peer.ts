@@ -1,3 +1,4 @@
+import { itemCount, withoutKnown } from "./bundles";
 import {
   addItem,
   emptyChecklist,
@@ -20,8 +21,11 @@ import type { NodeId } from "./network";
  *
  * - `hello` carries only a digest. It is cheap, and lets the receiver see
  *   whether the sender already has the same checklist.
- * - `state` carries a whole checklist. When `reply` is true the sender also
- *   wants the receiver's checklist back.
+ * - `state` carries a checklist. When `reply` is true the sender also wants the
+ *   receiver's checklist back, or rather whatever of it the sender lacks. A `state` is
+ *   normally a whole checklist, and a reply to one is only the items the sender does not
+ *   have as they are. Either way it is a checklist that stands on its own, and merging it
+ *   is all the receiver does.
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
@@ -49,8 +53,8 @@ export interface PeerOptions {
    * It is where a device saves.
    *
    * Because it runs before the change takes effect, and a device only ever
-   * sends its current checklist, nothing is ever sent that has not been passed
-   * to this hook first. A device that crashes and restarts from what it saved
+   * sends its current checklist or a part of it, nothing is ever sent that has
+   * not been passed to this hook first. A device that crashes and restarts from what it saved
    * therefore never lacks a stamp it has already told another device about.
    *
    * If it throws, the change is not applied and the error reaches the caller.
@@ -146,9 +150,12 @@ export class Peer {
     const merged = syncChecklist(this.state, message.state, this.clock);
     // A duplicate or out-of-date message changes nothing, so it costs no save.
     if (digestOf(merged) !== digestOf(this.state)) this.commit(merged);
-    // Answer only if the sender asked and this device has something it lacks.
-    if (message.reply && digestOf(merged) !== digestOf(message.state)) {
-      this.send(from, { kind: "state", state: merged, reply: false });
+    // Answer only if the sender asked and this device has something it lacks. The sender's
+    // whole checklist is in hand, so what it lacks is known exactly, and that is all that
+    // goes back: the items it has never heard of, and the ones it holds older.
+    if (message.reply) {
+      const news = withoutKnown(merged, message.state);
+      if (itemCount(news) > 0) this.send(from, { kind: "state", state: news, reply: false });
     }
   }
 }

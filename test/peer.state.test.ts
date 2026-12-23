@@ -63,7 +63,7 @@ describe("receiving a state", () => {
     expect(outbox).toEqual([]);
   });
 
-  it("answers with the merged state when asked and it has something the sender lacks", () => {
+  it("answers with what the sender lacks when asked and it has something the sender lacks", () => {
     const { get, outbox } = linkedPeers({ phone: 1_000, laptop: 1_000 });
     const phone = get("phone");
     phone.add("milk");
@@ -71,7 +71,13 @@ describe("receiving a state", () => {
     phone.receive("laptop", { kind: "state", state: get("laptop").state, reply: true });
     expect(outbox).toHaveLength(1);
     expect(outbox[0]).toMatchObject({ from: "phone", to: "laptop" });
-    expect(outbox[0]?.message).toEqual({ kind: "state", state: phone.state, reply: false });
+    const answer = outbox[0]?.message;
+    expect(answer).toMatchObject({ kind: "state", reply: false });
+    // The laptop already has its eggs, so only the milk goes back; the laptop then holds both.
+    const sent = (answer as Extract<SyncMessage, { kind: "state" }>).state;
+    expect([...sent.fields.values()].map((item) => item.text.value)).toEqual(["milk"]);
+    get("laptop").receive("phone", answer as SyncMessage);
+    expect(get("laptop").digest()).toBe(phone.digest());
   });
 
   it("does not answer when the sender already has everything it has", () => {

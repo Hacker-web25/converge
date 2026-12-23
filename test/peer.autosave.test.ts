@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyChecklist, type ChecklistState } from "../src/checklist";
+import { emptyChecklist, mergeChecklists, type ChecklistState } from "../src/checklist";
 import { HybridClock } from "../src/clock";
 import { canonicalForm, digestOf } from "../src/digest";
 import { loadChecklist, saveChecklist } from "../src/persist";
@@ -146,24 +146,35 @@ describe("saved before sent", () => {
   it("holds for every state a device sends, over random edits and messy delivery", () => {
     for (let seed = 0; seed < 60; seed++) {
       const random = mulberry32(seed);
-      const emptyDigest = digestOf(emptyChecklist());
-      const saved = new Set<string>([emptyDigest]); // the starting state counts as saved
-      const sentDigests: string[] = [];
+      // What each device has saved so far, as the last checklist it was given to save.
+      // The starting state counts as saved.
+      const lastSaved = new Map<string, ChecklistState>();
+      let sentCount = 0;
+      const unsaved: string[] = [];
       const queue: { from: string; to: string; message: SyncMessage }[] = [];
       const ids = ["a", "b", "c"];
       const peers = new Map(
-        ids.map((id) => [
-          id,
-          new Peer(
+        ids.map((id) => {
+          lastSaved.set(id, emptyChecklist());
+          return [
             id,
-            new HybridClock(id, () => 1_000 + randomInt(random, 500)),
-            (to, message) => {
-              if (message.kind === "state") sentDigests.push(digestOf(message.state));
-              queue.push({ from: id, to, message });
-            },
-            { onChange: (state) => saved.add(digestOf(state)) },
-          ),
-        ]),
+            new Peer(
+              id,
+              new HybridClock(id, () => 1_000 + randomInt(random, 500)),
+              (to, message) => {
+                if (message.kind === "state") {
+                  sentCount++;
+                  // A reply may be only part of the checklist, so it is not any one saved state.
+                  // What matters is that all of it is in what was saved: merging it in adds nothing.
+                  const saved = lastSaved.get(id)!;
+                  if (digestOf(mergeChecklists(saved, message.state)) !== digestOf(saved)) unsaved.push(id);
+                }
+                queue.push({ from: id, to, message });
+              },
+              { onChange: (state) => lastSaved.set(id, state) },
+            ),
+          ];
+        }),
       );
 
       for (let step = 0; step < 150; step++) {
@@ -185,8 +196,8 @@ describe("saved before sent", () => {
         }
       }
 
-      expect(sentDigests.length, `seed ${seed}`).toBeGreaterThan(0);
-      for (const digest of sentDigests) expect(saved.has(digest), `seed ${seed}`).toBe(true);
+      expect(sentCount, `seed ${seed}`).toBeGreaterThan(0);
+      expect(unsaved, `seed ${seed}`).toEqual([]);
     }
   });
 });
