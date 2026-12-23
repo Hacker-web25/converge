@@ -16,6 +16,7 @@ import {
 import type { HybridClock } from "./clock";
 import { digestOf } from "./digest";
 import type { NodeId } from "./network";
+import { splitState } from "./pieces";
 
 /**
  * What devices say to each other.
@@ -34,8 +35,9 @@ import type { NodeId } from "./network";
  * - `state` carries a checklist. When `reply` is true the sender also wants the
  *   receiver's checklist back, or rather whatever of it the sender lacks. A `state` is
  *   normally a whole checklist, and a reply to one is only the items the sender does not
- *   have as they are. Either way it is a checklist that stands on its own, and merging it
- *   is all the receiver does.
+ *   have as they are, in as many messages as it takes to keep each short (see
+ *   `PeerOptions.pieceSize`). Either way it is a checklist that stands on its own, and
+ *   merging it is all the receiver does.
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
@@ -90,10 +92,21 @@ export interface PeerOptions {
    * about as small as the fingerprints would be, and it saves a round trip. Default 64.
    */
   readonly wholeStateUpTo?: number;
+  /**
+   * The most items one message carries when a device answers with the items the other
+   * lacks. A longer answer goes as several messages, each a checklist of its own that
+   * the receiver merges as it arrives. A message has a size limit on a real channel, so
+   * this is what lets a device that is far behind catch up on a list of any length.
+   * Default 250.
+   */
+  readonly pieceSize?: number;
 }
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
+
+/** The default for `PeerOptions.pieceSize`. */
+export const PIECE_SIZE = 250;
 
 /**
  * One device in the system: its copy of the checklist and its clock.
@@ -108,6 +121,7 @@ export class Peer {
 
   private readonly onChange: ((state: ChecklistState) => void) | undefined;
   private readonly wholeStateUpTo: number;
+  private readonly pieceSize: number;
 
   constructor(
     readonly id: NodeId,
@@ -119,6 +133,10 @@ export class Peer {
     this.wholeStateUpTo = options.wholeStateUpTo ?? WHOLE_STATE_UP_TO;
     if (!Number.isSafeInteger(this.wholeStateUpTo) || this.wholeStateUpTo < 0) {
       throw new RangeError(`wholeStateUpTo must be a whole number, 0 or more, got ${this.wholeStateUpTo}`);
+    }
+    this.pieceSize = options.pieceSize ?? PIECE_SIZE;
+    if (!Number.isSafeInteger(this.pieceSize) || this.pieceSize < 1) {
+      throw new RangeError(`pieceSize must be a whole number, 1 or more, got ${this.pieceSize}`);
     }
     if (options.state) {
       this.state = options.state;
@@ -210,8 +228,7 @@ export class Peer {
     // whole checklist is in hand, so what it lacks is known exactly, and that is all that
     // goes back: the items it has never heard of, and the ones it holds older.
     if (message.reply) {
-      const news = withoutKnown(merged, message.state);
-      if (itemCount(news) > 0) this.send(from, { kind: "state", state: news, reply: false });
+      this.sendPieces(from, withoutKnown(merged, message.state));
     }
   }
 
@@ -238,8 +255,19 @@ export class Peer {
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent.
-    const news = withoutKnown(itemsInBuckets(merged, count, buckets), state);
-    if (itemCount(news) > 0) this.send(from, { kind: "state", state: news, reply: false });
+    this.sendPieces(from, withoutKnown(itemsInBuckets(merged, count, buckets), state));
+  }
+
+  /**
+   * Send a part of the checklist that the other device lacks, as one message or, when it
+   * has more items than `pieceSize`, as several. Pieces do not ask for an answer: the
+   * receiver is being told what it lacks, and the pieces are not the whole of what this
+   * device holds, so an answer to each would only send back what it already has.
+   */
+  private sendPieces(to: NodeId, news: ChecklistState): void {
+    for (const piece of splitState(news, this.pieceSize)) {
+      this.send(to, { kind: "state", state: piece, reply: false });
+    }
   }
 
   /** Merge a checklist, or a part of one, into this device's, saving first if that changes anything. */
