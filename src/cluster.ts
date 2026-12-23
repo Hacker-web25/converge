@@ -1,15 +1,8 @@
 import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
-import { Peer, type PeerOptions, type SyncMessage } from "./peer";
+import { Peer, type PeerSettings, type SyncMessage } from "./peer";
 import { loadChecklist, saveChecklist } from "./persist";
 import type { Store } from "./store";
-
-/**
- * The settings of a `Peer` that a cluster lets its caller choose, the same for every
- * device. A cluster looks after the starting checklist and what happens on a change,
- * since those are how devices keep their copies.
- */
-export type ClusterPeerOptions = Omit<PeerOptions, "state" | "onChange">;
 
 export interface ClusterOptions extends NetworkOptions {
   /** On average, how often each peer greets a random other peer, in ms. Default 100. */
@@ -30,7 +23,7 @@ export interface ClusterOptions extends NetworkOptions {
    * Settings for every device's `Peer`, such as when to send a whole list and how many
    * items to send in a message. A restarted device gets the same ones.
    */
-  readonly peer?: ClusterPeerOptions;
+  readonly peer?: PeerSettings;
 }
 
 /**
@@ -55,7 +48,7 @@ export class Cluster {
   private readonly startWall: number;
   private readonly skews: Readonly<Record<NodeId, number>>;
   private readonly stores = new Map<NodeId, readonly Store[]>();
-  private readonly peerOptions: ClusterPeerOptions;
+  private readonly peerOptions: PeerSettings;
 
   constructor(
     ids: readonly NodeId[],

@@ -1,7 +1,7 @@
 import { mergeChecklists, type ChecklistItem, type ChecklistState } from "../checklist";
 import { HybridClock, type WallClock } from "../clock";
 import { digestOf } from "../digest";
-import { Peer, type SyncMessage } from "../peer";
+import { Peer, type PeerSettings, type SyncMessage } from "../peer";
 import { loadChecklist, saveChecklist, type LoadResult } from "../persist";
 import { deviceCopies } from "./keys";
 import type { Link } from "./link";
@@ -30,6 +30,12 @@ export interface DeviceOptions {
    * name keeps what the old one had. If it cannot be saved, the constructor throws a `SaveFailure`.
    */
   readonly initial?: ChecklistState;
+  /**
+   * How the device syncs with the others: when it sends a whole list and how many items it
+   * puts in a message (see `PeerOptions`). The defaults suit a list of any length that fits
+   * in storage; this is for a page that wants to change them.
+   */
+  readonly peer?: PeerSettings;
 }
 
 /** What a device has done with the texts that reached it. */
@@ -107,6 +113,7 @@ export class Device {
     if (digestOf(start) !== digestOf(this.loaded.state)) this.save(start);
     const clock = new HybridClock(options.id, options.now);
     this.peer = new Peer(options.id, clock, (to, message) => this.send(to, message), {
+      ...options.peer,
       state: start,
       onChange: (state) => this.save(state),
     });

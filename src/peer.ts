@@ -104,6 +104,13 @@ export interface PeerOptions {
   readonly pieceSize?: number;
 }
 
+/**
+ * The settings of a `Peer` that are about how it syncs, as opposed to where it starts from
+ * and what it does on a change, which whoever makes the peer looks after. A cluster or a
+ * device takes these and hands them to every peer it makes.
+ */
+export type PeerSettings = Omit<PeerOptions, "state" | "onChange">;
+
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
 
