@@ -26,6 +26,35 @@ export function isControl(opcode: number): boolean {
 /** The most a control frame may carry. Its length has to fit in the first length byte. */
 export const MAX_CONTROL_PAYLOAD = 125;
 
+/** The codes a close frame can give for why the connection is ending (RFC 6455, section 7.4.1). */
+export const CloseCode = {
+  normal: 1000,
+  goingAway: 1001,
+  protocolError: 1002,
+  unsupportedData: 1003,
+  invalidPayload: 1007,
+  policyViolation: 1008,
+  tooBig: 1009,
+  internalError: 1011,
+} as const;
+
+/**
+ * The other end broke a rule of the protocol. `code` is the close code to answer with, so a
+ * caller can end the connection with the right one and no more thought.
+ */
+export class ProtocolError extends Error {
+  constructor(
+    message: string,
+    readonly code: number = CloseCode.protocolError,
+  ) {
+    super(message);
+    this.name = "ProtocolError";
+  }
+}
+
+/** The most one frame's payload may be unless the caller says otherwise: one mebibyte. */
+export const DEFAULT_MAX_PAYLOAD = 1_048_576;
+
 /**
  * Write one frame to send from the server to a client.
  *
@@ -76,6 +105,17 @@ export interface Decoded {
   readonly used: number;
 }
 
+/** What a reader insists on. */
+export interface DecodeOptions {
+  /** The most a single frame may carry. Longer is refused as soon as its length is known. Default one mebibyte. */
+  readonly maxPayload?: number;
+  /** Refuse a frame that is not masked. A server sets this, because every frame a client sends is. Default false. */
+  readonly requireMask?: boolean;
+}
+
+/** The opcodes of RFC 6455. The others, 3 to 7 and 11 to 15, are reserved for later and not understood. */
+const KNOWN_OPCODES: ReadonlySet<number> = new Set(Object.values(Opcode));
+
 /**
  * Read one frame from the start of `data`.
  *
@@ -87,13 +127,29 @@ export interface Decoded {
  * length of up to 125, or 126 or 127 to say that the real length follows in 2 or 8 bytes.
  * When the mask bit is set, four bytes of key come next and every payload byte is
  * XORed with the key byte at its position modulo four.
+ *
+ * It throws a `ProtocolError` for a frame that no honest peer sends, and does so as soon as
+ * the header shows it, without waiting for the payload: a reserved bit set, an opcode that
+ * means nothing, a control frame that is split or longer than 125 bytes, a frame that is not
+ * masked when `requireMask` says it must be, a 64-bit length with its top bit set, and
+ * a payload longer than `maxPayload` (which gets close code 1009, not 1002).
  */
-export function decodeFrame(data: Uint8Array): Decoded | undefined {
+export function decodeFrame(data: Uint8Array, options: DecodeOptions = {}): Decoded | undefined {
+  const maxPayload = options.maxPayload ?? DEFAULT_MAX_PAYLOAD;
   if (data.length < 2) return undefined;
   const first = data[0]!;
   const second = data[1]!;
+  const opcode = first & 0x0f;
+  const fin = (first & 0x80) !== 0;
   const masked = (second & 0x80) !== 0;
+  if ((first & 0x70) !== 0) throw new ProtocolError("a reserved bit is set");
+  if (!KNOWN_OPCODES.has(opcode)) throw new ProtocolError(`opcode ${opcode} is not one that is used`);
+  if (options.requireMask && !masked) throw new ProtocolError("a client frame is not masked");
   let length = second & 0x7f;
+  if (isControl(opcode)) {
+    if (!fin) throw new ProtocolError("a control frame is split into fragments");
+    if (length > MAX_CONTROL_PAYLOAD) throw new ProtocolError("a control frame is longer than 125 bytes");
+  }
   let offset = 2;
   if (length === 126) {
     if (data.length < offset + 2) return undefined;
@@ -102,8 +158,13 @@ export function decodeFrame(data: Uint8Array): Decoded | undefined {
   } else if (length === 127) {
     if (data.length < offset + 8) return undefined;
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    length = view.getUint32(offset) * 0x100000000 + view.getUint32(offset + 4);
+    const high = view.getUint32(offset);
+    if (high >= 0x80000000) throw new ProtocolError("a frame's length has its top bit set");
+    length = high * 0x100000000 + view.getUint32(offset + 4);
     offset += 8;
+  }
+  if (length > maxPayload) {
+    throw new ProtocolError(`a frame carries ${length} bytes, more than the ${maxPayload} allowed`, CloseCode.tooBig);
   }
   const keyLength = masked ? 4 : 0;
   if (data.length < offset + keyLength + length) return undefined;
@@ -113,8 +174,5 @@ export function decodeFrame(data: Uint8Array): Decoded | undefined {
   if (masked) {
     for (let index = 0; index < payload.length; index += 1) payload[index]! ^= key[index % 4]!;
   }
-  return {
-    frame: { fin: (first & 0x80) !== 0, opcode: first & 0x0f, payload },
-    used: offset + length,
-  };
+  return { frame: { fin, opcode, payload }, used: offset + length };
 }
