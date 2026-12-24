@@ -51,6 +51,8 @@ export class Connection {
   private readonly reader: FrameReader;
   private readonly assembler: MessageAssembler;
   private current: ConnectionState = "open";
+  /** What this end said in its own close frame, once it has sent one. */
+  private said: { readonly code: number; readonly reason: string } | undefined;
 
   constructor(
     private readonly transport: Transport,
@@ -80,6 +82,10 @@ export class Connection {
       for (const frame of this.reader.push(chunk)) {
         const incoming = this.assembler.accept(frame);
         if (incoming === undefined) continue;
+        if (incoming.kind === "close") {
+          this.peerClosed(incoming.code, incoming.reason);
+          return;
+        }
         if (this.current !== "open") continue;
         if (incoming.kind === "text") {
           this.handlers.message(incoming.text);
@@ -87,7 +93,9 @@ export class Connection {
           this.fail(CloseCode.unsupportedData, "this server takes text, not binary");
           return;
         }
-        if (this.current !== "open") return;
+        // A handler may have closed or ended this connection while the chunk was being read.
+        // If it only started to say goodbye, the other end's goodbye may still be in this chunk.
+        if (this.state === "closed") return;
       }
     } catch (error) {
       if (!(error instanceof ProtocolError)) throw error;
@@ -95,9 +103,39 @@ export class Connection {
     }
   }
 
+  /**
+   * Say goodbye: send a close frame and wait for the other end's. The connection is `closing`
+   * until that arrives, during which messages that come in are dropped. A client that never
+   * answers is dealt with by whoever owns the connection, with `destroy`. Does nothing unless open.
+   */
+  close(code: number = CloseCode.normal, reason = ""): void {
+    if (this.current !== "open") return;
+    this.transport.write(encodeFrame(Opcode.close, closePayload(code, reason)));
+    this.said = { code, reason };
+    this.current = "closing";
+  }
+
+  /** Hang up at once, without waiting for the other end. The owner calls this when a goodbye is not answered. */
+  destroy(): void {
+    this.transport.destroy();
+    this.finish({ code: this.said?.code ?? 1006, reason: this.said?.reason ?? "the connection was dropped", clean: false });
+  }
+
   /** The socket closed or broke. */
   transportEnded(): void {
     this.finish({ code: 1006, reason: "the connection was lost", clean: false });
+  }
+
+  /** The other end sent a close frame: answer it if it started the goodbye, and finish. */
+  private peerClosed(code: number | undefined, reason: string): void {
+    if (this.current === "open") {
+      this.transport.write(encodeFrame(Opcode.close, code === undefined ? Buffer.alloc(0) : closePayload(code)));
+      this.transport.end();
+      this.finish({ code: code ?? 1005, reason, clean: true });
+    } else if (this.said) {
+      this.transport.end();
+      this.finish({ code: this.said.code, reason: this.said.reason, clean: true });
+    }
   }
 
   /** End the connection because of what the other end did: say why, then hang up. */
