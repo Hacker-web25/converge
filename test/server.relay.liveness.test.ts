@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Relay } from "../src/server/relay";
 import { handshake } from "./helpers/raw-http";
 import { connect, pause, type TestClient } from "./helpers/ws-client";
+import { clientFrame } from "./helpers/ws-frames";
 
 let relay: Relay | undefined;
 const clients: TestClient[] = [];
@@ -59,18 +60,27 @@ describe("Relay sweeping out clients that went silent", () => {
 
   it("counts any message as being heard from", async () => {
     const port = await start();
-    const a = await connect(`ws://127.0.0.1:${port}/room/home`);
-    clients.push(a);
-    const socket = await silentClient(port, "home");
+    // Neither client answers pings, so the only way to be kept is to have said something.
+    // (A client that answers pings is not used here: when its pong is read by the relay, compared
+    // with when the test goes on, is not up to the test, and a test must not depend on that.)
+    const listener = await silentClient(port, "home");
+    const speaker = await silentClient(port, "home");
     relay!.sweep();
-    expect(socket.destroyed).toBe(false);
-    // the silent client says something, so it is not dropped by the next sweep
-    const { clientFrame } = await import("./helpers/ws-frames");
-    socket.write(clientFrame(0x1, Buffer.from("still here")));
-    await a.until(1);
-    relay!.sweep();
-    await pause(50);
     expect(relay!.stats.clients).toBe(2);
+    // The listener hears the speaker's text, which the relay forwards only after it has counted it.
+    const heard = new Promise<void>((resolve) => {
+      listener.on("data", (chunk: Buffer) => {
+        if (chunk.includes("still here")) resolve();
+      });
+    });
+    speaker.write(clientFrame(0x1, Buffer.from("still here")));
+    await heard;
+    relay!.sweep();
+    await waitFor(() => listener.destroyed);
+    expect(listener.destroyed).toBe(true);
+    await pause(50);
+    expect(speaker.destroyed).toBe(false);
+    expect(relay!.stats).toEqual({ rooms: 1, clients: 1 });
   });
 
   it("sweeps on its own timer when given a ping interval", async () => {
