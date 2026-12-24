@@ -1,7 +1,10 @@
 import type { Mounted } from "./app";
 import type { LockManagerLike } from "./claims";
 import { h } from "./dom";
-import { BroadcastLink, type ChannelLike, type Link } from "./link";
+import { BroadcastLink, CombinedLink, type ChannelLike, type Link } from "./link";
+import { RelayLink, type RelayStatus, type SocketLike } from "./relay-link";
+import { loadRelaySettings, relayAddress, saveRelaySettings, forgetRelaySettings, type RelaySettings } from "./relay-settings";
+import { mountRelayPanel } from "./relaypanel";
 import { TabSession } from "./session";
 import { MemoryStorage, type ListableStorage, type StorageLike } from "./storage-store";
 import { mountTab } from "./tabpage";
@@ -22,12 +25,22 @@ export interface BrowserParts {
   readonly locks: () => LockManagerLike | undefined;
   /** Open a channel that every tab of the site is on, if the browser has them. */
   readonly channel: ((name: string) => ChannelLike) | undefined;
+  /** Open a WebSocket, if the browser has them. Without it the page offers no relay. */
+  readonly socket?: ((url: string) => SocketLike) | undefined;
+  /** Run something once after a wait, and say how to cancel it. Default: `setTimeout`. */
+  readonly after?: ((run: () => void, ms: number) => () => void) | undefined;
+  /** Whether the page is on https, which rules out a ws:// relay. Default false. */
+  readonly secure?: boolean | undefined;
+  /** Load the page again, which is how a tab takes on or drops a relay. Default: do nothing. */
+  readonly reload?: (() => void) | undefined;
 }
 
 /** A tab that is running. */
 export interface RunningTab {
   readonly session: TabSession;
   readonly page: Mounted;
+  /** The relay and room the tab was opened on, if it was opened on one. */
+  readonly relay: RelaySettings | undefined;
 }
 
 /** Ask the browser for something that may throw or not be there. */
@@ -67,15 +80,64 @@ const NO_SHARING = "This browser cannot share between tabs, so this tab works on
  */
 export async function startTab(root: HTMLElement, parts: BrowserParts): Promise<RunningTab> {
   const open = parts.channel;
+  const storage = ask(parts.localStorage) ?? BLOCKED;
+  const socket = parts.socket;
+  const after = parts.after ?? ((run: () => void, ms: number) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  });
+  // The relay a tab uses is what was saved when it opened. Nothing reads it from the address of the
+  // page, so a link someone else wrote cannot point a person's list at their server.
+  const relay = socket ? loadRelaySettings(storage, { secure: parts.secure ?? false }) : undefined;
+  let relayStatus: RelayStatus | undefined;
+  const statusListeners = new Set<() => void>();
+  const setRelayStatus = (status: RelayStatus): void => {
+    relayStatus = status;
+    for (const listener of [...statusListeners]) listener();
+  };
   const session = await TabSession.open({
-    storage: ask(parts.localStorage) ?? BLOCKED,
+    storage,
     session: ask(parts.sessionStorage) ?? new MemoryStorage(),
     locks: ask(parts.locks),
-    channel: () => (open ? new BroadcastLink(open(CHANNEL_NAME)) : ALONE),
+    channel: () => {
+      const local = open ? new BroadcastLink(open(CHANNEL_NAME)) : ALONE;
+      if (!relay || !socket) return local;
+      // The tabs of this browser keep reaching each other directly, so a relay that is down costs them nothing.
+      const link = new RelayLink({ url: relayAddress(relay), open: socket, after });
+      link.listenStatus(setRelayStatus);
+      setRelayStatus(link.status);
+      return new CombinedLink([local, link]);
+    },
   });
-  const page = mountTab(root, session);
+  const tab = mountTab(root, session);
   if (!open) root.prepend(h("p", { class: "notice", role: "note" }, NO_SHARING));
-  return { session, page };
+  let panel: { unmount(): void } | undefined;
+  if (socket) {
+    const holder = h("div");
+    const app = root.querySelector(".tab-app");
+    app?.insertBefore(holder, app.querySelector(".tab-device"));
+    panel = mountRelayPanel(holder, {
+      settings: relay,
+      status: () => relayStatus,
+      listenStatus: (handler) => {
+        statusListeners.add(handler);
+        return () => statusListeners.delete(handler);
+      },
+      secure: parts.secure ?? false,
+      random: Math.random,
+      save: (settings) => saveRelaySettings(storage, settings),
+      forget: () => forgetRelaySettings(storage),
+      reload: parts.reload ?? (() => undefined),
+    });
+  }
+  const page: Mounted = {
+    refresh: tab.refresh,
+    unmount() {
+      panel?.unmount();
+      tab.unmount();
+    },
+  };
+  return { session, page, relay };
 }
 
 /** Say that the tab could not be opened, where the page would have been. */
@@ -91,5 +153,8 @@ if (root) {
     sessionStorage: () => window.sessionStorage,
     locks: () => navigator.locks as unknown as LockManagerLike | undefined,
     channel: typeof BroadcastChannel === "function" ? (name) => new BroadcastChannel(name) : undefined,
+    socket: typeof WebSocket === "function" ? (url) => new WebSocket(url) as unknown as SocketLike : undefined,
+    secure: window.location.protocol === "https:",
+    reload: () => window.location.reload(),
   }).catch((error: unknown) => showFailure(root, error));
 }
