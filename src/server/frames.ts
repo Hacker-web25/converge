@@ -196,3 +196,65 @@ export function decodeFrame(data: Uint8Array, options: DecodeOptions = {}): Deco
   }
   return { frame: { fin: header.fin, opcode: header.opcode, payload }, used };
 }
+
+/**
+ * Turns the bytes a socket delivers into frames.
+ *
+ * A socket cuts the stream wherever it likes: one chunk can hold half a header, three whole
+ * frames, or the middle of a long payload. `push` takes a chunk and returns every frame that
+ * it completes, keeping what is left for the next chunk. The reader joins what it holds only
+ * when it has all the bytes of what it is waiting for, so a long frame that arrives a byte at
+ * a time is copied once, not once per byte.
+ *
+ * The reader keeps the bytes it is given and does not copy them, so a caller must not change
+ * them afterwards. A frame that breaks a rule ends the reader: `push` throws the same
+ * `ProtocolError` from then on, because after a bad frame nothing in the stream can be trusted.
+ */
+export class FrameReader {
+  private chunks: Buffer[] = [];
+  private held = 0;
+  private needed = 2;
+  private failure: ProtocolError | undefined;
+
+  constructor(private readonly options: DecodeOptions = {}) {}
+
+  /** How many bytes are held back, waiting for the rest of a frame. */
+  get buffered(): number {
+    return this.held;
+  }
+
+  push(chunk: Uint8Array): Frame[] {
+    if (this.failure) throw this.failure;
+    if (chunk.length > 0) {
+      this.chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      this.held += chunk.length;
+    }
+    const frames: Frame[] = [];
+    try {
+      while (this.held >= this.needed) {
+        const data = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.held);
+        this.chunks = [data];
+        const header = readHeader(data, this.options);
+        if (!header) {
+          this.needed = this.held + 1;
+          break;
+        }
+        const total = header.size + header.length;
+        if (this.held < total) {
+          this.needed = total;
+          break;
+        }
+        const decoded = decodeFrame(data, this.options)!;
+        frames.push(decoded.frame);
+        const rest = data.subarray(decoded.used);
+        this.chunks = rest.length > 0 ? [rest] : [];
+        this.held = rest.length;
+        this.needed = 2;
+      }
+    } catch (error) {
+      if (error instanceof ProtocolError) this.failure = error;
+      throw error;
+    }
+    return frames;
+  }
+}
