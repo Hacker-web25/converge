@@ -8,7 +8,8 @@
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "build": "esbuild src/web/main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/app.js && esbuild src/web/tabs-main.ts --bundle --format=iife --target=es2022 --minify --outfile=web/dist/tabs.js",
-    "dev": "esbuild app=src/web/main.ts tabs=src/web/tabs-main.ts --bundle --format=iife --target=es2022 --sourcemap --outdir=web/dist --watch=forever --servedir=web --serve=8080"
+    "dev": "esbuild app=src/web/main.ts tabs=src/web/tabs-main.ts --bundle --format=iife --target=es2022 --sourcemap --outdir=web/dist --watch=forever --servedir=web --serve=8080",
+    "relay": "esbuild src/server/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/relay.mjs --log-level=warning && node dist/relay.mjs"
   },
   "license": "MIT",
   "devDependencies": {
