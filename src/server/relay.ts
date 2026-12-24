@@ -1,5 +1,5 @@
 // Node only: uses node:http. Nothing in the browser bundles imports this directory.
-import { STATUS_CODES, createServer, type IncomingMessage, type Server } from "node:http";
+import { STATUS_CODES, createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { Connection, type Transport } from "./connection";
@@ -65,12 +65,25 @@ export class Relay {
   constructor(options: RelayOptions = {}) {
     this.rooms = new Rooms(options.rooms);
     this.maxMessage = options.maxMessage;
-    this.server = createServer((request, response) => {
-      request.resume();
-      response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      response.end("This is a converge relay. Connect to /room/<name> with a WebSocket.\n");
-    });
+    this.server = createServer((request, response) => this.answer(request.url, request, response));
     this.server.on("upgrade", (request, socket, head) => this.upgrade(request, socket, head));
+  }
+
+  /** How many rooms have someone in them, and how many clients there are in all. */
+  get stats(): { readonly rooms: number; readonly clients: number } {
+    return { rooms: this.rooms.roomCount, clients: this.rooms.memberCount };
+  }
+
+  /** Answer a plain HTTP request: `/health` says the relay is up, anything else says how to connect. */
+  private answer(url: string | undefined, request: IncomingMessage, response: ServerResponse): void {
+    request.resume();
+    if ((url ?? "").split("?", 1)[0] === "/health") {
+      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ ok: true, ...this.stats }));
+      return;
+    }
+    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end("This is a converge relay. Connect to /room/<name> with a WebSocket.\n");
   }
 
   /** Start listening. Resolves with the port, which is chosen if 0 is given. */
@@ -110,9 +123,18 @@ export class Relay {
       },
       this.maxMessage === undefined ? {} : { maxMessage: this.maxMessage },
     );
-    this.rooms.join(room, connection);
+    const joined = this.rooms.join(room, connection);
+    if (joined === "room-full") return refuse(socket, 503, "That room is full.", { "Retry-After": "10" });
+    if (joined === "too-many-rooms") return refuse(socket, 503, "This relay has no room for another room.", { "Retry-After": "10" });
     socket.write(upgradeResponse(check.key));
     socket.on("data", (chunk: Buffer) => connection.receive(chunk));
+    // An HTTP server keeps its side of a socket open after the client finishes writing, so
+    // a client that just drops the connection would stay in its room for good unless this end
+    // hangs up too.
+    socket.on("end", () => {
+      connection.transportEnded();
+      socket.end();
+    });
     socket.on("close", () => connection.transportEnded());
     if (head.length > 0) connection.receive(head);
   }
