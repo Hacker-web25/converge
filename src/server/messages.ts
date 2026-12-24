@@ -1,12 +1,13 @@
 // Node only: payloads are `Buffer`s. Nothing in the browser bundles imports this directory.
-import { CloseCode, Opcode, ProtocolError, isControl, type Frame } from "./frames";
+import { CloseCode, MAX_CONTROL_PAYLOAD, Opcode, ProtocolError, isControl, type Frame } from "./frames";
 
 /** Something the other end sent that is whole: a message, or a control frame. */
 export type Incoming =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "binary"; readonly data: Buffer }
   | { readonly kind: "ping"; readonly payload: Buffer }
-  | { readonly kind: "pong"; readonly payload: Buffer };
+  | { readonly kind: "pong"; readonly payload: Buffer }
+  | { readonly kind: "close"; readonly code: number | undefined; readonly reason: string };
 
 /** What an assembler insists on. */
 export interface AssemblerOptions {
@@ -62,10 +63,10 @@ export class MessageAssembler {
     return { kind: "text", text: decodeUtf8(data) };
   }
 
-  private control(frame: Frame): Incoming | undefined {
+  private control(frame: Frame): Incoming {
     if (frame.opcode === Opcode.ping) return { kind: "ping", payload: frame.payload };
     if (frame.opcode === Opcode.pong) return { kind: "pong", payload: frame.payload };
-    return undefined;
+    return { kind: "close", ...parseClose(frame.payload) };
   }
 }
 
@@ -78,4 +79,45 @@ export function decodeUtf8(data: Uint8Array): string {
   } catch {
     throw new ProtocolError("a text message is not valid UTF-8", CloseCode.invalidPayload);
   }
+}
+
+/**
+ * Whether a close code may appear in a close frame. The codes 1004, 1005, 1006 and 1015 are
+ * for a program to say what happened and are never sent; 1012 and up to 2999 are not given
+ * out for use; 3000 to 4999 belong to libraries and applications.
+ */
+export function isSendableCloseCode(code: number): boolean {
+  return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999);
+}
+
+/**
+ * Read what a close frame says: an optional code of two bytes, then an optional reason in UTF-8.
+ * A frame with nothing in it is allowed and gives no code. One byte is not a code, and a code
+ * that may not be sent is as bad as a reason that is not text.
+ */
+export function parseClose(payload: Buffer): { code: number | undefined; reason: string } {
+  if (payload.length === 0) return { code: undefined, reason: "" };
+  if (payload.length === 1) throw new ProtocolError("a close frame has one byte, not a code");
+  const code = payload.readUInt16BE(0);
+  if (!isSendableCloseCode(code)) throw new ProtocolError(`close code ${code} is not one that may be sent`);
+  return { code, reason: decodeUtf8(payload.subarray(2)) };
+}
+
+/**
+ * Write what goes in a close frame. A reason that does not fit in the 123 bytes a control frame
+ * has left after the code is cut short, never in the middle of a character.
+ */
+export function closePayload(code: number, reason = ""): Buffer {
+  if (!isSendableCloseCode(code)) throw new RangeError(`close code ${code} may not be sent`);
+  const room = MAX_CONTROL_PAYLOAD - 2;
+  let kept = Buffer.from(reason, "utf8");
+  if (kept.length > room) {
+    let end = room;
+    while (end > 0 && (kept[end]! & 0xc0) === 0x80) end -= 1;
+    kept = kept.subarray(0, end);
+  }
+  const out = Buffer.alloc(2 + kept.length);
+  out.writeUInt16BE(code, 0);
+  kept.copy(out, 2);
+  return out;
 }
