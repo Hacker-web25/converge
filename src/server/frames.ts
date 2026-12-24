@@ -61,3 +61,60 @@ export function encodeFrame(opcode: Opcode, payload: Uint8Array = new Uint8Array
   frame.set(payload, headerLength);
   return frame;
 }
+
+/** One frame as it came off the wire, with its payload already unmasked. */
+export interface Frame {
+  /** True on the last frame of a message. A control frame always has it. */
+  readonly fin: boolean;
+  readonly opcode: number;
+  readonly payload: Buffer;
+}
+
+/** A frame that was read, and how many bytes of the input it took up. */
+export interface Decoded {
+  readonly frame: Frame;
+  readonly used: number;
+}
+
+/**
+ * Read one frame from the start of `data`.
+ *
+ * Returns `undefined` while `data` does not yet hold a whole frame, which is the usual
+ * case for a socket: bytes arrive in whatever pieces the network cuts them into. When
+ * it does, the result says how many bytes the frame took, so the caller can drop them
+ * and read the next. The header is read as the RFC lays it out: the first byte holds the
+ * `fin` bit, three reserved bits and the opcode; the second holds the mask bit and a
+ * length of up to 125, or 126 or 127 to say that the real length follows in 2 or 8 bytes.
+ * When the mask bit is set, four bytes of key come next and every payload byte is
+ * XORed with the key byte at its position modulo four.
+ */
+export function decodeFrame(data: Uint8Array): Decoded | undefined {
+  if (data.length < 2) return undefined;
+  const first = data[0]!;
+  const second = data[1]!;
+  const masked = (second & 0x80) !== 0;
+  let length = second & 0x7f;
+  let offset = 2;
+  if (length === 126) {
+    if (data.length < offset + 2) return undefined;
+    length = (data[offset]! << 8) | data[offset + 1]!;
+    offset += 2;
+  } else if (length === 127) {
+    if (data.length < offset + 8) return undefined;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    length = view.getUint32(offset) * 0x100000000 + view.getUint32(offset + 4);
+    offset += 8;
+  }
+  const keyLength = masked ? 4 : 0;
+  if (data.length < offset + keyLength + length) return undefined;
+  const key = data.subarray(offset, offset + keyLength);
+  offset += keyLength;
+  const payload = Buffer.from(data.subarray(offset, offset + length));
+  if (masked) {
+    for (let index = 0; index < payload.length; index += 1) payload[index]! ^= key[index % 4]!;
+  }
+  return {
+    frame: { fin: (first & 0x80) !== 0, opcode: first & 0x0f, payload },
+    used: offset + length,
+  };
+}
