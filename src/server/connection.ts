@@ -25,6 +25,8 @@ export interface Closed {
 export interface ConnectionHandlers {
   /** A text message arrived, whole. */
   message(text: string): void;
+  /** A pong arrived, which is the other end answering a `ping`. Optional, for an owner that checks the other end is there. */
+  pong?(): void;
   /** The connection is over. Called once, after which no other handler is called. */
   closed(info: Closed): void;
 }
@@ -68,6 +70,13 @@ export class Connection {
     return this.current;
   }
 
+  /** Ask the other end to answer, to find out whether it is still there. Returns false unless open. */
+  ping(): boolean {
+    if (this.current !== "open") return false;
+    this.transport.write(encodeFrame(Opcode.ping));
+    return true;
+  }
+
   /** Send a text message. Returns false, and sends nothing, unless the connection is open. */
   sendText(text: string): boolean {
     if (this.current !== "open") return false;
@@ -87,7 +96,11 @@ export class Connection {
           return;
         }
         if (this.current !== "open") continue;
-        if (incoming.kind === "text") {
+        if (incoming.kind === "ping") {
+          this.transport.write(encodeFrame(Opcode.pong, incoming.payload));
+        } else if (incoming.kind === "pong") {
+          this.handlers.pong?.();
+        } else if (incoming.kind === "text") {
           this.handlers.message(incoming.text);
         } else if (incoming.kind === "binary") {
           this.fail(CloseCode.unsupportedData, "this server takes text, not binary");

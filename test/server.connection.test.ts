@@ -259,3 +259,51 @@ describe("Connection closing", () => {
     expect(closed).toHaveLength(1);
   });
 });
+
+describe("Connection ping and pong", () => {
+  it("answers a ping with a pong that carries the same bytes", () => {
+    const { connection, transport, messages } = open();
+    connection.receive(clientFrame(Opcode.ping, Buffer.from("are you there")));
+    expect(transport.frames()).toEqual([{ fin: true, opcode: Opcode.pong, payload: Buffer.from("are you there") }]);
+    expect(messages).toEqual([]);
+    expect(connection.state).toBe("open");
+  });
+
+  it("answers a ping that comes between the fragments of a message, and still finishes the message", () => {
+    const { connection, transport, messages } = open();
+    connection.receive(text("ab", { fin: false }));
+    connection.receive(clientFrame(Opcode.ping));
+    connection.receive(clientFrame(Opcode.continuation, Buffer.from("cd")));
+    expect(transport.frames()).toHaveLength(1);
+    expect(messages).toEqual(["abcd"]);
+  });
+
+  it("sends a ping with nothing in it", () => {
+    const { connection, transport } = open();
+    expect(connection.ping()).toBe(true);
+    expect(transport.frames()).toEqual([{ fin: true, opcode: Opcode.ping, payload: Buffer.alloc(0) }]);
+  });
+
+  it("tells its owner when a pong arrives, if the owner asked", () => {
+    const transport = new FakeTransport();
+    let pongs = 0;
+    const connection = new Connection(transport, { message: () => undefined, closed: () => undefined, pong: () => (pongs += 1) });
+    connection.receive(clientFrame(Opcode.pong));
+    connection.receive(clientFrame(Opcode.pong, Buffer.from("x")));
+    expect(pongs).toBe(2);
+    // an owner that did not ask is not troubled
+    expect(() => open().connection.receive(clientFrame(Opcode.pong))).not.toThrow();
+  });
+
+  it("does not ping, or answer a ping, once it is closing or closed", () => {
+    const { connection, transport } = open();
+    connection.close();
+    transport.frames();
+    expect(connection.ping()).toBe(false);
+    connection.receive(clientFrame(Opcode.ping, Buffer.from("late")));
+    expect(transport.frames()).toEqual([]);
+    const ended = open();
+    ended.connection.transportEnded();
+    expect(ended.connection.ping()).toBe(false);
+  });
+});
