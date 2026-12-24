@@ -116,25 +116,29 @@ export interface DecodeOptions {
 /** The opcodes of RFC 6455. The others, 3 to 7 and 11 to 15, are reserved for later and not understood. */
 const KNOWN_OPCODES: ReadonlySet<number> = new Set(Object.values(Opcode));
 
+/** What a frame's first bytes say about it, before its payload has arrived. */
+export interface FrameHeader {
+  readonly fin: boolean;
+  readonly opcode: number;
+  readonly masked: boolean;
+  /** How many bytes of payload follow the header. */
+  readonly length: number;
+  /** How many bytes the header takes, the mask key included. The payload starts here. */
+  readonly size: number;
+}
+
 /**
- * Read one frame from the start of `data`.
- *
- * Returns `undefined` while `data` does not yet hold a whole frame, which is the usual
- * case for a socket: bytes arrive in whatever pieces the network cuts them into. When
- * it does, the result says how many bytes the frame took, so the caller can drop them
- * and read the next. The header is read as the RFC lays it out: the first byte holds the
- * `fin` bit, three reserved bits and the opcode; the second holds the mask bit and a
- * length of up to 125, or 126 or 127 to say that the real length follows in 2 or 8 bytes.
- * When the mask bit is set, four bytes of key come next and every payload byte is
- * XORed with the key byte at its position modulo four.
- *
- * It throws a `ProtocolError` for a frame that no honest peer sends, and does so as soon as
- * the header shows it, without waiting for the payload: a reserved bit set, an opcode that
- * means nothing, a control frame that is split or longer than 125 bytes, a frame that is not
- * masked when `requireMask` says it must be, a 64-bit length with its top bit set, and
+ * Read the start of a frame, and refuse a frame that no honest peer sends as soon as the
+ * start shows it, without waiting for the payload: a reserved bit set, an opcode that
+ * means nothing, a control frame that is split or longer than 125 bytes, a frame that is
+ * not masked when `requireMask` says it must be, a 64-bit length with its top bit set, and
  * a payload longer than `maxPayload` (which gets close code 1009, not 1002).
+ *
+ * Returns `undefined` while `data` is too short to say how long the frame is. The frame is
+ * `size + length` bytes in all, which lets a caller that is collecting bytes know how many
+ * it is waiting for.
  */
-export function decodeFrame(data: Uint8Array, options: DecodeOptions = {}): Decoded | undefined {
+export function readHeader(data: Uint8Array, options: DecodeOptions = {}): FrameHeader | undefined {
   const maxPayload = options.maxPayload ?? DEFAULT_MAX_PAYLOAD;
   if (data.length < 2) return undefined;
   const first = data[0]!;
@@ -166,13 +170,29 @@ export function decodeFrame(data: Uint8Array, options: DecodeOptions = {}): Deco
   if (length > maxPayload) {
     throw new ProtocolError(`a frame carries ${length} bytes, more than the ${maxPayload} allowed`, CloseCode.tooBig);
   }
-  const keyLength = masked ? 4 : 0;
-  if (data.length < offset + keyLength + length) return undefined;
-  const key = data.subarray(offset, offset + keyLength);
-  offset += keyLength;
-  const payload = Buffer.from(data.subarray(offset, offset + length));
-  if (masked) {
+  return { fin, opcode, masked, length, size: offset + (masked ? 4 : 0) };
+}
+
+/**
+ * Read one frame from the start of `data`.
+ *
+ * Returns `undefined` while `data` does not yet hold a whole frame, which is the usual
+ * case for a socket: bytes arrive in whatever pieces the network cuts them into. When
+ * it does, the result says how many bytes the frame took, so the caller can drop them
+ * and read the next. When the mask bit is set, the four bytes before the payload are a key
+ * and every payload byte is XORed with the key byte at its position modulo four.
+ *
+ * It throws what `readHeader` throws.
+ */
+export function decodeFrame(data: Uint8Array, options: DecodeOptions = {}): Decoded | undefined {
+  const header = readHeader(data, options);
+  if (!header) return undefined;
+  const used = header.size + header.length;
+  if (data.length < used) return undefined;
+  const payload = Buffer.from(data.subarray(header.size, used));
+  if (header.masked) {
+    const key = data.subarray(header.size - 4, header.size);
     for (let index = 0; index < payload.length; index += 1) payload[index]! ^= key[index % 4]!;
   }
-  return { frame: { fin, opcode, payload }, used: offset + length };
+  return { frame: { fin: header.fin, opcode: header.opcode, payload }, used };
 }
