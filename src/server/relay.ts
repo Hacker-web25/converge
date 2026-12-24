@@ -12,6 +12,17 @@ export interface RelayOptions {
   readonly rooms?: RoomLimits;
   /** The most one message may carry, in bytes. Default one mebibyte. */
   readonly maxMessage?: number;
+  /**
+   * How often, in milliseconds, to ping every client and drop those that did not answer the
+   * last ping or say anything since. Default 30000. Zero turns it off.
+   */
+  readonly pingInterval?: number;
+  /**
+   * How many bytes may wait to be sent to one client before it is dropped for being too slow
+   * to keep up. Without this one client that stops reading would make the relay hold every
+   * message for it. Default 8 mebibytes.
+   */
+  readonly maxBuffered?: number;
 }
 
 /** Write an HTTP answer to a connection that asked to become a WebSocket, and hang up. */
@@ -35,6 +46,7 @@ function transportOf(socket: Duplex): Transport {
     write: (bytes) => {
       socket.write(bytes);
     },
+    buffered: () => socket.writableLength,
     end: () => {
       socket.end();
     },
@@ -61,10 +73,17 @@ export class Relay {
   private readonly server: Server;
   private readonly rooms: Rooms<Connection>;
   private readonly maxMessage: number | undefined;
+  private readonly pingInterval: number;
+  private readonly maxBuffered: number;
+  /** Every connection, with whether it has been heard from since the last sweep. */
+  private readonly heard = new Map<Connection, boolean>();
+  private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: RelayOptions = {}) {
     this.rooms = new Rooms(options.rooms);
     this.maxMessage = options.maxMessage;
+    this.pingInterval = options.pingInterval ?? 30_000;
+    this.maxBuffered = options.maxBuffered ?? 8 * 1024 * 1024;
     this.server = createServer((request, response) => this.answer(request.url, request, response));
     this.server.on("upgrade", (request, socket, head) => this.upgrade(request, socket, head));
   }
@@ -72,6 +91,23 @@ export class Relay {
   /** How many rooms have someone in them, and how many clients there are in all. */
   get stats(): { readonly rooms: number; readonly clients: number } {
     return { rooms: this.rooms.roomCount, clients: this.rooms.memberCount };
+  }
+
+  /**
+   * Drop every client that has been silent since the last sweep, and ping the rest. A client
+   * that is there answers a ping at once, so by the next sweep it has been heard. This is
+   * what finds a client whose network went away without a goodbye, which a socket may never notice.
+   * It runs on a timer; it is public so that a test can run it when it chooses.
+   */
+  sweep(): void {
+    for (const [connection, wasHeard] of [...this.heard]) {
+      if (!wasHeard) {
+        connection.destroy();
+      } else {
+        this.heard.set(connection, false);
+        connection.ping();
+      }
+    }
   }
 
   /** Answer a plain HTTP request: `/health` says the relay is up, anything else says how to connect. */
@@ -92,6 +128,10 @@ export class Relay {
       this.server.once("error", reject);
       this.server.listen(port, host, () => {
         this.server.off("error", reject);
+        if (this.pingInterval > 0 && this.timer === undefined) {
+          this.timer = setInterval(() => this.sweep(), this.pingInterval);
+          this.timer.unref();
+        }
         resolve((this.server.address() as AddressInfo).port);
       });
     });
@@ -99,6 +139,8 @@ export class Relay {
 
   /** Stop listening and hang up on everyone. */
   close(): Promise<void> {
+    if (this.timer !== undefined) clearInterval(this.timer);
+    this.timer = undefined;
     return new Promise((resolve) => {
       this.server.close(() => resolve());
       this.server.closeAllConnections();
@@ -117,15 +159,24 @@ export class Relay {
       transportOf(socket),
       {
         message: (text) => {
-          for (const other of this.rooms.others(room, connection)) other.sendText(text);
+          this.heard.set(connection, true);
+          for (const other of this.rooms.others(room, connection)) {
+            if (other.buffered > this.maxBuffered) other.destroy();
+            else other.sendText(text);
+          }
         },
-        closed: () => this.rooms.leave(room, connection),
+        pong: () => this.heard.set(connection, true),
+        closed: () => {
+          this.heard.delete(connection);
+          this.rooms.leave(room, connection);
+        },
       },
       this.maxMessage === undefined ? {} : { maxMessage: this.maxMessage },
     );
     const joined = this.rooms.join(room, connection);
     if (joined === "room-full") return refuse(socket, 503, "That room is full.", { "Retry-After": "10" });
     if (joined === "too-many-rooms") return refuse(socket, 503, "This relay has no room for another room.", { "Retry-After": "10" });
+    this.heard.set(connection, true);
     socket.write(upgradeResponse(check.key));
     socket.on("data", (chunk: Buffer) => connection.receive(chunk));
     // An HTTP server keeps its side of a socket open after the client finishes writing, so

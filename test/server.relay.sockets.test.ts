@@ -11,7 +11,7 @@ const clients: TestClient[] = [];
 const sockets: Socket[] = [];
 
 async function start(options: ConstructorParameters<typeof Relay>[0] = {}): Promise<number> {
-  relay = new Relay(options);
+  relay = new Relay({ pingInterval: 0, ...options });
   return relay.listen(0);
 }
 

@@ -10,6 +10,8 @@ export interface Transport {
   end(): void;
   /** Close at once and drop anything not yet written. */
   destroy(): void;
+  /** How many bytes have been written but not yet sent on, if the transport can say. A socket can. */
+  buffered?(): number;
 }
 
 /** Why a connection ended. */
@@ -68,6 +70,11 @@ export class Connection {
 
   get state(): ConnectionState {
     return this.current;
+  }
+
+  /** How many bytes written to this connection are still waiting to go out. Zero if the transport cannot say. */
+  get buffered(): number {
+    return this.transport.buffered?.() ?? 0;
   }
 
   /** Ask the other end to answer, to find out whether it is still there. Returns false unless open. */
