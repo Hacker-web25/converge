@@ -23,6 +23,15 @@ export interface RelayOptions {
    * message for it. Default 8 mebibytes.
    */
   readonly maxBuffered?: number;
+  /**
+   * The sites whose pages may connect, written as their origin (`https://example.com`), or
+   * `"*"` for any. A browser says which page is connecting in the `Origin` header and a page
+   * cannot change it, so this keeps other sites from using the relay on a visitor's behalf.
+   * A client that sends no `Origin`, as a program does, is let in. Default: every origin.
+   */
+  readonly allowedOrigins?: readonly string[];
+  /** How long, in milliseconds, `close` waits for clients to say goodbye before hanging up on them. Default 3000. */
+  readonly closeTimeout?: number;
 }
 
 /** Write an HTTP answer to a connection that asked to become a WebSocket, and hang up. */
@@ -75,6 +84,8 @@ export class Relay {
   private readonly maxMessage: number | undefined;
   private readonly pingInterval: number;
   private readonly maxBuffered: number;
+  private readonly allowedOrigins: ReadonlySet<string> | undefined;
+  private readonly closeTimeout: number;
   /** Every connection, with whether it has been heard from since the last sweep. */
   private readonly heard = new Map<Connection, boolean>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -84,6 +95,11 @@ export class Relay {
     this.maxMessage = options.maxMessage;
     this.pingInterval = options.pingInterval ?? 30_000;
     this.maxBuffered = options.maxBuffered ?? 8 * 1024 * 1024;
+    this.closeTimeout = options.closeTimeout ?? 3000;
+    this.allowedOrigins =
+      options.allowedOrigins === undefined || options.allowedOrigins.includes("*")
+        ? undefined
+        : new Set(options.allowedOrigins);
     this.server = createServer((request, response) => this.answer(request.url, request, response));
     this.server.on("upgrade", (request, socket, head) => this.upgrade(request, socket, head));
   }
@@ -137,13 +153,25 @@ export class Relay {
     });
   }
 
-  /** Stop listening and hang up on everyone. */
+  /**
+   * Stop listening, say goodbye to every client (close code 1001, "going away"), and wait for
+   * them to answer. A client that has not answered when `closeTimeout` is up is hung up on.
+   */
   close(): Promise<void> {
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
+    const everyone = [...this.heard.keys()];
     return new Promise((resolve) => {
-      this.server.close(() => resolve());
-      this.server.closeAllConnections();
+      const forced = setTimeout(() => {
+        for (const connection of everyone) connection.destroy();
+        this.server.closeAllConnections();
+      }, this.closeTimeout);
+      this.server.close(() => {
+        clearTimeout(forced);
+        resolve();
+      });
+      this.server.closeIdleConnections();
+      for (const connection of everyone) connection.close(1001, "the relay is shutting down");
     });
   }
 
@@ -151,6 +179,10 @@ export class Relay {
     socket.on("error", () => socket.destroy());
     const room = roomFromUrl(request.url);
     if (room === undefined) return refuse(socket, 404, "Connect to /room/<name>.");
+    const origin = request.headers.origin;
+    if (this.allowedOrigins !== undefined && origin !== undefined && !this.allowedOrigins.has(origin)) {
+      return refuse(socket, 403, "This relay does not take connections from that origin.");
+    }
     const check = checkUpgrade(request);
     if (!check.ok) {
       return refuse(socket, check.status, check.reason, check.status === 426 ? { "Sec-WebSocket-Version": "13" } : {});
