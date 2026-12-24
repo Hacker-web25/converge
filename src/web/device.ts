@@ -75,8 +75,8 @@ function describe(error: unknown): string {
  * is always what it could keep. A device that is closed and opened again under the
  * same name picks up where it was.
  *
- * It listens as soon as it is made. It says what it has when `greet` is called, and
- * after each edit of its own; a device that hears a greeting from a device that has
+ * It listens as soon as it is made. It says what it has when `greet` is called, each time its
+ * link says it is ready (a link over a network, each time it connects), and after each edit of its own; a device that hears a greeting from a device that has
  * something different sends its checklist, and the two merge. Nothing here assumes a
  * message arrives, or arrives once, or in order, so a device that was away, or a
  * message that was lost, is put right by the next greeting.
@@ -96,6 +96,7 @@ export class Device {
   private readonly copies: StorageStore[];
   private readonly link: Link;
   private readonly stopListening: () => void;
+  private readonly stopReady: (() => void) | undefined;
   private readonly onClash: (() => void) | undefined;
   private readonly listeners = new Set<() => void>();
   private lastFailure: string | undefined;
@@ -118,6 +119,9 @@ export class Device {
       onChange: (state) => this.save(state),
     });
     this.stopListening = this.link.listen((text) => this.hear(text));
+    // A link over a network loses what was sent while it was down; greeting again when it is back
+    // makes the others send whatever this device missed.
+    this.stopReady = this.link.listenReady?.(() => this.greet());
   }
 
   /** Put a message on the link. A closed device, or one that shares its name, sends nothing. */
@@ -212,6 +216,7 @@ export class Device {
     this.closed = true;
     this.listeners.clear();
     this.stopListening();
+    this.stopReady?.();
     this.link.close();
   }
 

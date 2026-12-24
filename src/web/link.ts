@@ -14,6 +14,13 @@ export interface Link {
   listen(handler: (text: string) => void): () => void;
   /** Leave the channel. Nothing is sent or received after this. */
   close(): void;
+  /**
+   * Call `handler` each time the channel begins to reach others it could not reach a moment
+   * ago, such as a link over a network each time it connects. A device greets then, because
+   * what it sent while the channel was down is gone. Returns a function that stops it.
+   * Optional: a channel that is always there, like the tabs of one browser, never calls it.
+   */
+  listenReady?(handler: () => void): () => void;
 }
 
 class HubLink implements Link {
@@ -210,5 +217,50 @@ export class BroadcastLink implements Link {
     if (this.closed) return;
     this.closed = true;
     this.channel.close();
+  }
+}
+
+/**
+ * Several links used as one: a text sent goes out on every link, and a text that arrives on any
+ * of them is handed over. A tab uses it to be on the channel of the tabs of its own browser and on
+ * a relay at once, so that the tabs of one browser still reach each other when the relay cannot be reached.
+ *
+ * A text can reach a device twice, by two links, which a device does not mind.
+ */
+export class CombinedLink implements Link {
+  constructor(private readonly links: readonly Link[]) {}
+
+  /** Send on every link. If some fail, the others still get it, and the first failure is thrown after. */
+  send(text: string): void {
+    let failure: unknown;
+    let failed = false;
+    for (const link of this.links) {
+      try {
+        link.send(text);
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+    if (failed) throw failure;
+  }
+
+  listen(handler: (text: string) => void): () => void {
+    const stops = this.links.map((link) => link.listen(handler));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
+  /** Called when any link that can say so becomes ready. */
+  listenReady(handler: () => void): () => void {
+    const stops = this.links.flatMap((link) => (link.listenReady ? [link.listenReady(handler)] : []));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }
+
+  close(): void {
+    for (const link of this.links) link.close();
   }
 }
