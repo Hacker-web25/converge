@@ -15,7 +15,7 @@ export {
   type ChecklistState,
   type ItemFields,
 } from "./checklist";
-export { Cluster, type ClusterOptions } from "./cluster";
+export { Cluster, type ClusterOptions, type ClusterRefusal, type ClusterRefusedBy } from "./cluster";
 export { ClockDriftError, HybridClock, type ClockOptions, type WallClock } from "./clock";
 export { describeDuration } from "./duration";
 export { decodeChecklist, encodeChecklist, type DecodeResult } from "./codec";
@@ -29,7 +29,7 @@ export {
   type NetworkStats,
   type NodeId,
 } from "./network";
-export { Peer, type PeerOptions, type PeerSettings, type SendFn, type SyncMessage } from "./peer";
+export { Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SendFn, type SyncMessage } from "./peer";
 export {
   loadChecklist,
   saveChecklist,

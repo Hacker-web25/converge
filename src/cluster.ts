@@ -1,6 +1,6 @@
 import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
-import { Peer, type PeerSettings, type SyncMessage } from "./peer";
+import { Peer, type PeerSettings, type Refusal, type RefusedBy, type SyncMessage } from "./peer";
 import { loadChecklist, saveChecklist } from "./persist";
 import type { Store } from "./store";
 
@@ -14,6 +14,11 @@ export interface ClusterOptions extends NetworkOptions {
   /** How far each device's wall clock is off, in ms (negative means behind). Default 0. */
   readonly skews?: Readonly<Record<NodeId, number>>;
   /**
+   * How far ahead of its own wall clock, in ms, each device allows a stamp from another device
+   * to be (see `ClockOptions.maxDrift`). Default: no limit.
+   */
+  readonly maxDrift?: number;
+  /**
    * Where each device keeps its copies, given its name. When this is set, every
    * device saves its checklist to those stores after each change, starts from
    * whatever they already hold, and can be `restart`ed. Called once per device.
@@ -24,6 +29,16 @@ export interface ClusterOptions extends NetworkOptions {
    * items to send in a message. A restarted device gets the same ones.
    */
   readonly peer?: PeerSettings;
+}
+
+/** A refusal, with the device that made it: `at` would not take a checklist from `from`. */
+export interface ClusterRefusal extends Refusal {
+  readonly at: NodeId;
+}
+
+/** A device being told it was refused: `device` was told by `by`. */
+export interface ClusterRefusedBy extends RefusedBy {
+  readonly device: NodeId;
 }
 
 /**
@@ -41,6 +56,10 @@ export class Cluster {
    * traffic is real work.
    */
   readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0, summary: 0, slice: 0, refused: 0 };
+  /** Every time a device refused a checklist for stamps too far ahead of its clock, in order. */
+  readonly refusals: ClusterRefusal[] = [];
+  /** Every time a device was told that another one refused what it sent, in order. */
+  readonly refusedBy: ClusterRefusedBy[] = [];
   private readonly byId = new Map<NodeId, Peer>();
   private readonly nextHello = new Map<NodeId, number>();
   private readonly gossipEvery: number;
@@ -49,6 +68,7 @@ export class Cluster {
   private readonly skews: Readonly<Record<NodeId, number>>;
   private readonly stores = new Map<NodeId, readonly Store[]>();
   private readonly peerOptions: PeerSettings;
+  private readonly maxDrift: number | undefined;
 
   constructor(
     ids: readonly NodeId[],
@@ -65,6 +85,7 @@ export class Cluster {
     }
 
     this.peerOptions = options.peer ?? {};
+    this.maxDrift = options.maxDrift;
     this.network = new SimNetwork<SyncMessage>(random, options);
     this.startWall = options.startWall ?? 1_700_000_000_000;
     this.skews = options.skews ?? {};
@@ -85,15 +106,28 @@ export class Cluster {
    */
   private createPeer(id: NodeId, wallOffset: number): Peer {
     const skew = this.skews[id] ?? 0;
-    const clock = new HybridClock(id, () => this.startWall + skew + wallOffset + this.network.now);
+    const clock = new HybridClock(id, () => this.startWall + skew + wallOffset + this.network.now, {
+      ...(this.maxDrift === undefined ? {} : { maxDrift: this.maxDrift }),
+    });
     const send = (to: NodeId, message: SyncMessage) => {
       this.sentByKind[message.kind]++;
       this.network.send(id, to, message);
     };
-    const copies = this.stores.get(id);
-    if (!copies) return new Peer(id, clock, send, this.peerOptions);
-    return new Peer(id, clock, send, {
+    const settings: PeerSettings = {
       ...this.peerOptions,
+      onRefuse: (refusal) => {
+        this.refusals.push({ at: id, ...refusal });
+        this.peerOptions.onRefuse?.(refusal);
+      },
+      onRefusedBy: (refused) => {
+        this.refusedBy.push({ device: id, ...refused });
+        this.peerOptions.onRefusedBy?.(refused);
+      },
+    };
+    const copies = this.stores.get(id);
+    if (!copies) return new Peer(id, clock, send, settings);
+    return new Peer(id, clock, send, {
+      ...settings,
       state: loadChecklist(copies).state,
       onChange: (state) => saveChecklist(copies, state),
     });
