@@ -1,4 +1,5 @@
 import type { Mounted } from "./app";
+import { refusedByMessage, refusedMessage } from "./clock-notice";
 import { h, setAttr, setText } from "./dom";
 import { MAX_TEXT_LENGTH } from "./itemtext";
 import { createItemList } from "./render";
@@ -61,6 +62,8 @@ export function mountTab(root: HTMLElement, session: TabSession, options: TabPag
     adopted: h("p", { class: "notice", role: "note", "data-notice": "adopted" }),
     unreadable: h("p", { class: "notice", role: "note", "data-notice": "unreadable" }),
     renamed: h("p", { class: "notice", role: "note", "data-notice": "renamed" }),
+    clockRefused: h("p", { class: "notice", role: "note", "data-notice": "clock-refused" }),
+    clockRefusedBy: h("p", { class: "notice", role: "note", "data-notice": "clock-refused-by" }),
   };
   const errorBar = h("p", { class: "error", role: "alert", hidden: true });
   const list = createItemList("This tab's list");
@@ -111,6 +114,8 @@ export function mountTab(root: HTMLElement, session: TabSession, options: TabPag
     show(notices.adopted, adoptedMessage(view.adopted.length));
     show(notices.unreadable, unreadableMessage(view.unreadable.length));
     show(notices.renamed, renamedMessage(view.renamedFrom));
+    show(notices.clockRefused, refusedMessage(view.clock.refused));
+    show(notices.clockRefusedBy, refusedByMessage(view.clock.refusedBy));
     show(errorBar, view.error ?? "");
     setAttr(device, "data-device", view.name);
     list.update(view);

@@ -1,7 +1,7 @@
 import type { ChecklistState } from "../checklist";
 import { openTabNames, type Claim, type LockManagerLike } from "./claims";
 import { chooseName } from "./choose";
-import { Device, SaveFailure } from "./device";
+import { Device, SaveFailure, type ClockTrouble } from "./device";
 import { checkItemText } from "./itemtext";
 import { removedItems, type ItemView } from "./itemviews";
 import { forgetDevice } from "./keys";
@@ -27,6 +27,8 @@ export interface TabDeps {
   readonly random?: () => number;
   /** What the device's clock reads. Default `Date.now`. */
   readonly now?: () => number;
+  /** How far ahead of its own clock the device lets another device's changes be stamped, in ms. Default: see `DeviceOptions.maxDrift`. */
+  readonly maxDrift?: number;
 }
 
 /** Why an edit was not made. */
@@ -69,6 +71,8 @@ export interface TabView {
   readonly tabs: number | undefined;
   /** The name this tab had before it had to change it, because another tab was using it too. */
   readonly renamedFrom: string | undefined;
+  /** Devices whose clocks are too far from this tab's: the ones it left out, and the ones that left it out. */
+  readonly clock: ClockTrouble;
 }
 
 const refused = (refusal: Refusal, message: string): EditResult => ({ ok: false, refusal, message });
@@ -163,6 +167,7 @@ export class TabSession {
           namespace: TAB_NAMESPACE,
           onClash,
           ...(deps.now ? { now: deps.now } : {}),
+          ...(deps.maxDrift === undefined ? {} : { maxDrift: deps.maxDrift }),
           ...(initial ? { initial } : {}),
         });
       } catch (error) {
@@ -315,6 +320,7 @@ export class TabSession {
       error: this.editError ?? device.failure,
       tabs: this.tabCount,
       renamedFrom: this.renamedFrom,
+      clock: device.clockTrouble,
     };
   }
 
