@@ -13,7 +13,7 @@ import {
   type ChecklistItem,
   type ChecklistState,
 } from "./checklist";
-import type { HybridClock } from "./clock";
+import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
 import type { NodeId } from "./network";
 import { bucketRuns, splitState } from "./pieces";
@@ -60,6 +60,19 @@ export type SyncMessage =
 /** How a peer puts a message on the network. */
 export type SendFn = (to: NodeId, message: SyncMessage) => void;
 
+/**
+ * A message that a device would not take, because the newest stamp in it was too far ahead of
+ * the device's own wall clock (see `ClockOptions.maxDrift`). Nothing in the message was kept.
+ */
+export interface Refusal {
+  /** The device that sent it. */
+  readonly from: NodeId;
+  /** How far ahead of this device's wall clock its newest stamp was, in milliseconds. */
+  readonly aheadBy: number;
+  /** The limit it went over, in milliseconds. */
+  readonly limit: number;
+}
+
 /** Optional settings for a `Peer`. */
 export interface PeerOptions {
   /**
@@ -89,6 +102,14 @@ export interface PeerOptions {
    * offer it again at its next greeting.
    */
   readonly onChange?: (state: ChecklistState) => void;
+  /**
+   * Called each time this device refuses a checklist, or a part of one, because its newest
+   * stamp is further ahead of this device's wall clock than the clock's `maxDrift` allows.
+   * Nothing from that message is merged or saved, and nothing is sent back for it. The
+   * sender offers the same again at its next greeting, so this can be called many times for
+   * one cause; whoever shows it to a person should show it once.
+   */
+  readonly onRefuse?: (refusal: Refusal) => void;
   /**
    * A list with up to this many items is sent whole when another device is found to
    * differ; a longer one is compared group by group first. A whole list that short is
@@ -130,6 +151,7 @@ export class Peer {
   state: ChecklistState = emptyChecklist();
 
   private readonly onChange: ((state: ChecklistState) => void) | undefined;
+  private readonly onRefuse: ((refusal: Refusal) => void) | undefined;
   private readonly wholeStateUpTo: number;
   private readonly pieceSize: number;
 
@@ -140,6 +162,7 @@ export class Peer {
     options: PeerOptions = {},
   ) {
     this.onChange = options.onChange;
+    this.onRefuse = options.onRefuse;
     this.wholeStateUpTo = options.wholeStateUpTo ?? WHOLE_STATE_UP_TO;
     if (!Number.isSafeInteger(this.wholeStateUpTo) || this.wholeStateUpTo < 0) {
       throw new RangeError(`wholeStateUpTo must be a whole number, 0 or more, got ${this.wholeStateUpTo}`);
@@ -233,7 +256,8 @@ export class Peer {
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm.
-    const merged = this.merge(message.state);
+    const merged = this.merge(from, message.state);
+    if (!merged) return;
     // Answer only if the sender asked and this device has something it lacks. The sender's
     // whole checklist is in hand, so what it lacks is known exactly, and that is all that
     // goes back: the items it has never heard of, and the ones it holds older.
@@ -267,7 +291,8 @@ export class Peer {
   }
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
-    const merged = this.merge(state);
+    const merged = this.merge(from, state);
+    if (!merged) return;
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent.
@@ -286,9 +311,20 @@ export class Peer {
     }
   }
 
-  /** Merge a checklist, or a part of one, into this device's, saving first if that changes anything. */
-  private merge(received: ChecklistState): ChecklistState {
-    const merged = syncChecklist(this.state, received, this.clock);
+  /**
+   * Merge a checklist, or a part of one, into this device's, saving first if that changes
+   * anything. Returns what the device holds afterwards, or nothing if the message was refused
+   * because its stamps are too far ahead of this device's clock: then nothing was merged.
+   */
+  private merge(from: NodeId, received: ChecklistState): ChecklistState | undefined {
+    let merged: ChecklistState;
+    try {
+      merged = syncChecklist(this.state, received, this.clock);
+    } catch (error) {
+      if (!(error instanceof ClockDriftError)) throw error;
+      this.onRefuse?.({ from, aheadBy: error.aheadBy, limit: error.limit });
+      return undefined;
+    }
     // A duplicate or out-of-date message changes nothing, so it costs no save.
     if (digestOf(merged) !== digestOf(this.state)) this.commit(merged);
     return merged;
