@@ -8,6 +8,13 @@ import type { Link } from "./link";
 import type { StorageLike, StorageStore } from "./storage-store";
 import { EVERYONE, decodeMessage, encodeMessage } from "./wire";
 
+/**
+ * The default for `DeviceOptions.maxDrift`: five minutes. Devices that keep time with a network
+ * are within seconds of each other; a clock that is minutes out has been set by hand, or has
+ * the wrong date or zone, and the changes made on it are stamped in someone else's future.
+ */
+export const DEFAULT_MAX_DRIFT = 5 * 60_000;
+
 export interface DeviceOptions {
   /** The device's name. Every device that syncs must have one of its own. */
   readonly id: string;
@@ -19,6 +26,13 @@ export interface DeviceOptions {
   readonly namespace?: string;
   /** What the device's clock reads. Default `Date.now`. */
   readonly now?: WallClock;
+  /**
+   * How far ahead of this device's own clock, in milliseconds, a change from another device may
+   * be stamped before this device refuses it. A device whose clock is far ahead stamps its
+   * changes far ahead, and taking one in would put every clock that takes it in into that
+   * future for good. Default `DEFAULT_MAX_DRIFT`. `Infinity` takes everything in. See `Device.clockTrouble`.
+   */
+  readonly maxDrift?: number;
   /**
    * Called once, when another device is found to have the same name as this one. See `Device.clashed`.
    * The page should close this device and make another under a new name.
@@ -38,6 +52,27 @@ export interface DeviceOptions {
   readonly peer?: PeerSettings;
 }
 
+/** One other device whose clock and this device's are too far apart, and by how much. */
+export interface ClockGap {
+  /** The other device's name. */
+  readonly device: string;
+  /** How far ahead the stamp was, in milliseconds, by the clock of the device that refused it. */
+  readonly aheadBy: number;
+  /** What the device that refused it allows, in milliseconds. */
+  readonly limit: number;
+}
+
+/**
+ * Clocks that disagree, as far as this device has found out. Neither list says which clock is
+ * the wrong one, only that two of them are further apart than a device allows.
+ */
+export interface ClockTrouble {
+  /** Devices whose changes this device refused because they were stamped too far ahead of its clock. */
+  readonly refused: readonly ClockGap[];
+  /** Devices that refused this device's changes, because they were stamped too far ahead of theirs. */
+  readonly refusedBy: readonly ClockGap[];
+}
+
 /** What a device has done with the texts that reached it. */
 export interface DeviceStats {
   /** Messages that were for this device and were handled. */
@@ -52,6 +87,8 @@ export interface DeviceStats {
   clashes: number;
   /** Why the last refused text was refused. */
   lastRefusal: string | undefined;
+  /** Messages with a change in them that were left out because it was stamped too far ahead of this device's clock. */
+  driftRefused: number;
 }
 
 /** A change was not made because it could not be saved. */
@@ -90,7 +127,15 @@ export class Device {
   /** How loading what was saved went, and what each copy was like. */
   readonly loaded: LoadResult;
   /** What has become of the texts that reached this device. */
-  readonly stats: DeviceStats = { handled: 0, refused: 0, addressedElsewhere: 0, notSaved: 0, clashes: 0, lastRefusal: undefined };
+  readonly stats: DeviceStats = {
+    handled: 0,
+    refused: 0,
+    addressedElsewhere: 0,
+    notSaved: 0,
+    clashes: 0,
+    lastRefusal: undefined,
+    driftRefused: 0,
+  };
 
   private readonly peer: Peer;
   private readonly copies: StorageStore[];
@@ -102,6 +147,10 @@ export class Device {
   private lastFailure: string | undefined;
   private closed = false;
   private clash = false;
+  private readonly refusedFrom = new Map<string, ClockGap>();
+  private readonly refusedByOthers = new Map<string, ClockGap>();
+  private troubleVersion = 0;
+  private refusedInThisMessage = false;
 
   constructor(options: DeviceOptions) {
     this.id = options.id;
@@ -112,11 +161,21 @@ export class Device {
     const start = options.initial ? mergeChecklists(this.loaded.state, options.initial) : this.loaded.state;
     // Saved first, like every other change: a device never shows what it could not keep.
     if (digestOf(start) !== digestOf(this.loaded.state)) this.save(start);
-    const clock = new HybridClock(options.id, options.now);
+    const clock = new HybridClock(options.id, options.now, { maxDrift: options.maxDrift ?? DEFAULT_MAX_DRIFT });
     this.peer = new Peer(options.id, clock, (to, message) => this.send(to, message), {
       ...options.peer,
       state: start,
       onChange: (state) => this.save(state),
+      onRefuse: (refusal) => {
+        this.refusedInThisMessage = true;
+        this.stats.driftRefused++;
+        this.noteGap(this.refusedFrom, { device: refusal.from, aheadBy: refusal.aheadBy, limit: refusal.limit });
+        options.peer?.onRefuse?.(refusal);
+      },
+      onRefusedBy: (refused) => {
+        this.noteGap(this.refusedByOthers, { device: refused.by, aheadBy: refused.aheadBy, limit: refused.limit });
+        options.peer?.onRefusedBy?.(refused);
+      },
     });
     this.stopListening = this.link.listen((text) => this.hear(text));
     // A link over a network loses what was sent while it was down; greeting again when it is back
@@ -164,8 +223,15 @@ export class Device {
     this.stats.handled++;
     const before = this.digest();
     const failureBefore = this.lastFailure;
+    const troubleBefore = this.troubleVersion;
+    this.refusedInThisMessage = false;
     try {
       this.peer.receive(from, message);
+      // A device whose changes were refused before and are taken now has put its clock right,
+      // or time has caught up with its stamps: it is no longer a trouble.
+      if ((message.kind === "state" || message.kind === "slice") && !this.refusedInThisMessage) {
+        if (this.refusedFrom.delete(from)) this.troubleVersion++;
+      }
     } catch (error) {
       // A change that cannot be saved is not made (see `Peer`'s `onChange`), so the device is
       // as it was. Nobody is waiting on the answer, and the other device sends again at its
@@ -173,13 +239,34 @@ export class Device {
       if (!(error instanceof SaveFailure)) throw error;
       this.stats.notSaved++;
     }
-    if (this.digest() !== before || this.lastFailure !== failureBefore) this.notify();
+    if (this.digest() !== before || this.lastFailure !== failureBefore || this.troubleVersion !== troubleBefore) this.notify();
+  }
+
+  /**
+   * Remember that a device's clock is too far from this one's. Told again at every greeting, but
+   * the same cause is kept once, with the largest gap seen, and only a new device or a bigger gap
+   * counts as a change that a page should draw again.
+   */
+  private noteGap(into: Map<string, ClockGap>, gap: ClockGap): void {
+    const known = into.get(gap.device);
+    if (known && known.aheadBy >= gap.aheadBy && known.limit === gap.limit) return;
+    into.set(gap.device, gap);
+    this.troubleVersion++;
+  }
+
+  /**
+   * The clocks this device has found to disagree with its own, and which way: who it refused,
+   * and who refused it. Empty when all is well. It lasts as long as the device does.
+   */
+  get clockTrouble(): ClockTrouble {
+    return { refused: [...this.refusedFrom.values()], refusedBy: [...this.refusedByOthers.values()] };
   }
 
   /**
    * Call `listener` whenever what this device holds or says about itself changes: after an
    * edit made here, after a message from another device that changed the list, after one
-   * that could not be saved (so `failure` changed), and when a second device with the
+   * that could not be saved (so `failure` changed), when another device is found whose clock
+   * is too far from this one's (so `clockTrouble` changed), and when a second device with the
    * same name is found. The listener is not called for an edit that was refused, or for a
    * message that changed nothing. Returns a function that stops it. A closed device calls no
    * listener. A listener that throws stops the call that was notifying it, so keep listeners short.
