@@ -74,6 +74,15 @@ export class HybridClock {
     return this.current();
   }
 
+  /**
+   * How far ahead of this device's wall clock a stamp is, in milliseconds. Zero or less when
+   * the stamp is not ahead. Only the wall time counts: the counter and the node say nothing
+   * about what time it is. This reads the wall clock and changes nothing.
+   */
+  aheadBy(stamp: Hlc): number {
+    return stamp.wall - this.now();
+  }
+
   /** The most recent stamp this clock issued (or the zero stamp if none). */
   current(): Hlc {
     return { wall: this.wall, counter: this.counter, node: this.node };
