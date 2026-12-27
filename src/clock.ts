@@ -3,6 +3,18 @@ import type { Hlc } from "./hlc";
 /** Source of physical time in milliseconds. Injectable so tests control time. */
 export type WallClock = () => number;
 
+/** Optional settings for a `HybridClock`. */
+export interface ClockOptions {
+  /**
+   * How far ahead of this device's own wall clock, in milliseconds, a stamp from another
+   * device may be before the clock will not take it in. A clock set a year ahead stamps
+   * its edits a year ahead, and a hybrid clock never goes backwards: every device that took
+   * such a stamp in would carry that year with it from then on. 0 refuses anything ahead
+   * at all; `Infinity` (the default) takes everything in. Not negative, not NaN.
+   */
+  readonly maxDrift?: number;
+}
+
 /**
  * A hybrid logical clock for one replica.
  *
@@ -11,13 +23,23 @@ export type WallClock = () => number;
  * That keeps every stamp it issues strictly greater than the one before.
  */
 export class HybridClock {
+  /** How far ahead of this device's wall clock a stamp from another device may be. See `ClockOptions`. */
+  readonly maxDrift: number;
+
   private wall = 0;
   private counter = 0;
 
   constructor(
     readonly node: string,
     private readonly now: WallClock = Date.now,
-  ) {}
+    options: ClockOptions = {},
+  ) {
+    const maxDrift = options.maxDrift ?? Infinity;
+    if (typeof maxDrift !== "number" || Number.isNaN(maxDrift) || maxDrift < 0) {
+      throw new RangeError(`maxDrift must be 0 or more, got ${String(maxDrift)}`);
+    }
+    this.maxDrift = maxDrift;
+  }
 
   /** Stamp a local event. Strictly greater than every stamp this clock issued before. */
   tick(): Hlc {
