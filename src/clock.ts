@@ -89,6 +89,21 @@ export class HybridClock {
     const physical = this.now();
     const ahead = remote.wall - physical;
     if (ahead > this.maxDrift) throw new ClockDriftError(remote, ahead, this.maxDrift);
+    return this.fold(remote, physical);
+  }
+
+  /**
+   * Fold in a stamp that this device made itself, such as the newest one in a checklist it
+   * saved last time. It is like `receive` without the limit on drift. The limit is there to
+   * keep another device's wrong clock out; a device cannot refuse its own past. If it had
+   * written with a clock that ran ahead, it must still be able to open what it wrote, and
+   * after this its clock is past all of it, as the clock must be.
+   */
+  adopt(own: Hlc): Hlc {
+    return this.fold(own, this.now());
+  }
+
+  private fold(remote: Hlc, physical: number): Hlc {
     const wall = Math.max(this.wall, remote.wall, physical);
     if (wall === this.wall && wall === remote.wall) {
       this.counter = Math.max(this.counter, remote.counter) + 1;

@@ -66,7 +66,8 @@ export interface PeerOptions {
    * A checklist to start from instead of an empty one, such as one loaded from
    * storage after a restart.
    *
-   * The device's clock is moved past every stamp in it. A restarted device has
+   * The device's clock is moved past every stamp in it, whatever the limit on its drift:
+   * the checklist is this device's own, and it must be able to open it. A restarted device has
    * a new clock, and its wall time may be behind what it was (a clock that was
    * reset, a flat battery). Without this, the first thing it added could get
    * the same stamp as something it added before the restart, and two different
@@ -150,7 +151,7 @@ export class Peer {
     if (options.state) {
       this.state = options.state;
       const newest = latestStamp(options.state);
-      if (newest) clock.receive(newest);
+      if (newest) clock.adopt(newest);
     }
   }
 
