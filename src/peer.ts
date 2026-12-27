@@ -288,12 +288,16 @@ export class Peer {
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm.
     const merged = this.merge(from, message.state);
-    if (!merged) return;
+    // A checklist that was refused for its clock changed nothing here, but the sender still asked
+    // for what this device holds that it lacks, and that is safe to give: these stamps are not
+    // the ones that are too far ahead. Without it, a device whose clock is off would hear of
+    // nothing new until it greeted again. What goes back is never answered (see `sendPieces`).
+    const held = merged ?? this.state;
     // Answer only if the sender asked and this device has something it lacks. The sender's
     // whole checklist is in hand, so what it lacks is known exactly, and that is all that
     // goes back: the items it has never heard of, and the ones it holds older.
     if (message.reply) {
-      this.sendPieces(from, withoutKnown(merged, message.state));
+      this.sendPieces(from, withoutKnown(held, message.state));
     }
   }
 
@@ -323,11 +327,11 @@ export class Peer {
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
     const merged = this.merge(from, state);
-    if (!merged) return;
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
-    // it lacks from them: this device's items in the same groups, less what it just sent.
-    this.sendPieces(from, withoutKnown(itemsInBuckets(merged, count, buckets), state));
+    // it lacks from them: this device's items in the same groups, less what it just sent. A
+    // slice that was refused for its clock is answered the same way, from what this device holds.
+    this.sendPieces(from, withoutKnown(itemsInBuckets(merged ?? this.state, count, buckets), state));
   }
 
   /**

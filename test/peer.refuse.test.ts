@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bucketCount, itemsInBuckets } from "../src/buckets";
-import type { ChecklistState } from "../src/checklist";
+import { listItems, type ChecklistState } from "../src/checklist";
 import { HybridClock } from "../src/clock";
 import { digestOf } from "../src/digest";
 import { Peer, type Refusal, type SyncMessage } from "../src/peer";
@@ -61,22 +61,60 @@ describe("Peer refusing a checklist stamped too far ahead", () => {
     expect(home.refusals).toHaveLength(1);
   });
 
-  it("sends no checklist back for a refused state, even when it asked for one", () => {
+  it("tells the sender it was refused and, when it asked, sends back what it holds that the sender lacks", () => {
     const ahead = device("ahead", NOW + HOUR);
     ahead.peer.add("milk");
     const home = device("home", NOW);
     home.peer.add("eggs");
     home.peer.receive("ahead", stateMessage(ahead.peer, true));
+    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused", "state"]);
+    const answer = home.sent[1]!;
+    expect(answer.to).toBe("ahead");
+    if (answer.message.kind !== "state") throw new Error("not a state");
+    expect(answer.message.reply).toBe(false);
+    expect(listItems(answer.message.state).map((item) => item.text)).toEqual(["eggs"]);
+  });
+
+  it("sends back nothing that came from the refused state", () => {
+    const ahead = device("ahead", NOW + HOUR);
+    ahead.peer.add("milk");
+    const home = device("home", NOW);
+    home.peer.add("eggs");
+    home.peer.receive("ahead", stateMessage(ahead.peer, true));
+    const states = home.sent.flatMap((sent) => (sent.message.kind === "state" ? [sent.message.state] : []));
+    for (const state of states) expect(listItems(state).map((item) => item.text)).not.toContain("milk");
+    expect(home.peer.items().map((item) => item.text)).toEqual(["eggs"]);
+  });
+
+  it("only tells the sender it was refused when the sender did not ask for an answer", () => {
+    const ahead = device("ahead", NOW + HOUR);
+    ahead.peer.add("milk");
+    const home = device("home", NOW);
+    home.peer.add("eggs");
+    home.peer.receive("ahead", stateMessage(ahead.peer, false));
     expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused"]);
   });
 
-  it("sends no checklist back for a refused slice", () => {
+  it("sends nothing but the refusal when it holds nothing the sender lacks", () => {
+    const ahead = device("ahead", NOW + HOUR);
+    ahead.peer.add("milk");
+    const home = device("home", NOW);
+    home.peer.receive("ahead", stateMessage(ahead.peer, true));
+    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused"]);
+  });
+
+  it("answers a refused slice with its items from the same groups", () => {
     const ahead = device("ahead", NOW + HOUR);
     ahead.peer.add("milk");
     const home = device("home", NOW);
     home.peer.add("eggs");
     home.peer.receive("ahead", sliceMessage(ahead.peer));
-    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused"]);
+    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused", "state"]);
+    const answer = home.sent[1]!.message;
+    if (answer.kind !== "state") throw new Error("not a state");
+    expect(answer.reply).toBe(false);
+    expect(listItems(answer.state).map((item) => item.text)).toEqual(["eggs"]);
+    expect(home.peer.items().map((item) => item.text)).toEqual(["eggs"]);
   });
 
   it("leaves its clock where it was", () => {
