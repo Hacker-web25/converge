@@ -31,6 +31,12 @@ describe("describeDuration", () => {
     expect(describeDuration(2 * D + 5 * MIN)).toBe("2 d");
   });
 
+  it("counts whole days, even when the hours that follow are more than half a day", () => {
+    expect(describeDuration(1 * D + 13 * H)).toBe("1 d 13 h");
+    expect(describeDuration(1 * D + 23 * H + 59 * MIN)).toBe("1 d 23 h");
+    expect(describeDuration(36 * H)).toBe("1 d 12 h");
+  });
+
   it("goes on counting days for a year and more", () => {
     expect(describeDuration(365 * D)).toBe("365 d");
     expect(describeDuration(400 * D + 6 * H)).toBe("400 d 6 h");
