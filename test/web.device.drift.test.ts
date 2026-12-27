@@ -76,6 +76,17 @@ describe("Device with a limit on clock drift", () => {
     expect(texts(get("phone"))).toEqual(["eggs"]);
   });
 
+  it("gives the device that is ahead what the device that is behind adds later, without waiting for it to greet", () => {
+    const { hub, get } = room({ phone: T0, laptop: T0 + HOUR });
+    get("laptop").add("milk");
+    hub.flush();
+    expect(texts(get("laptop"))).toEqual(["milk"]);
+    get("phone").add("eggs");
+    hub.flush();
+    expect(texts(get("laptop"))).toEqual(["eggs", "milk"]);
+    expect(texts(get("phone"))).toEqual(["eggs"]);
+  });
+
   it("keeps one entry for a device however many times it is refused", () => {
     const { hub, get } = room({ phone: T0, laptop: T0 + HOUR });
     get("laptop").add("milk");
