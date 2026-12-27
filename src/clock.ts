@@ -1,3 +1,4 @@
+import { describeDuration } from "./duration";
 import type { Hlc } from "./hlc";
 
 /** Source of physical time in milliseconds. Injectable so tests control time. */
@@ -13,6 +14,27 @@ export interface ClockOptions {
    * at all; `Infinity` (the default) takes everything in. Not negative, not NaN.
    */
   readonly maxDrift?: number;
+}
+
+/**
+ * A stamp from another device was too far ahead of this device's wall clock to be taken in.
+ * Nothing about the clock changed.
+ */
+export class ClockDriftError extends Error {
+  constructor(
+    /** The stamp that was refused. */
+    readonly stamp: Hlc,
+    /** How far ahead of the wall clock it was, in milliseconds. */
+    readonly aheadBy: number,
+    /** The limit it went over, in milliseconds. */
+    readonly limit: number,
+  ) {
+    super(
+      `a stamp from ${stamp.node} is ${describeDuration(aheadBy)} ahead of this device's clock, ` +
+        `and the limit is ${describeDuration(limit)}`,
+    );
+    this.name = "ClockDriftError";
+  }
 }
 
 /**
@@ -57,9 +79,16 @@ export class HybridClock {
    * Fold a stamp from another replica into this clock. The result is strictly
    * greater than both the local clock and `remote`, so anything written after
    * seeing `remote` is ordered after it, even if this device's wall clock is behind.
+   *
+   * A stamp more than `maxDrift` ahead of this device's wall clock is not taken in: this
+   * throws a `ClockDriftError` and the clock is left exactly as it was. Taking it in would
+   * move this device's clock into the other device's future for good, because a hybrid
+   * clock never goes back.
    */
   receive(remote: Hlc): Hlc {
     const physical = this.now();
+    const ahead = remote.wall - physical;
+    if (ahead > this.maxDrift) throw new ClockDriftError(remote, ahead, this.maxDrift);
     const wall = Math.max(this.wall, remote.wall, physical);
     if (wall === this.wall && wall === remote.wall) {
       this.counter = Math.max(this.counter, remote.counter) + 1;
