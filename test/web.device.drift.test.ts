@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_DRIFT, Device } from "../src/web/device";
+import type { PeerSettings } from "../src/peer";
 import { MemoryHub } from "../src/web/link";
 import { FakeStorage } from "./helpers/fake-storage";
 
@@ -8,7 +9,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 /** Devices on one channel, each with a clock of its own, as the tabs of two computers would have. */
-function room(clocks: Record<string, number>, options: { maxDrift?: number } = {}) {
+function room(clocks: Record<string, number>, options: { maxDrift?: number; peer?: PeerSettings } = {}) {
   const hub = new MemoryHub();
   const devices = new Map<string, Device>();
   const now = { ...clocks };
@@ -137,6 +138,73 @@ describe("Device with a limit on clock drift", () => {
     get("laptop").greet();
     hub.flush();
     expect(calls).toBeGreaterThan(0);
+  });
+
+  it("shows a bigger gap when the same device is refused again with its clock further off", () => {
+    const { hub, get, now } = room({ phone: T0, laptop: T0 + 10 * MINUTE });
+    get("laptop").add("milk");
+    hub.flush();
+    expect(get("phone").clockTrouble.refused).toEqual([{ device: "laptop", aheadBy: 10 * MINUTE, limit: 5 * MINUTE }]);
+    let calls = 0;
+    get("phone").subscribe(() => calls++);
+    now.laptop = T0 + 3 * HOUR;
+    get("laptop").add("bread");
+    hub.flush();
+    expect(get("phone").clockTrouble.refused).toEqual([{ device: "laptop", aheadBy: 3 * HOUR, limit: 5 * MINUTE }]);
+    expect(calls).toBe(1);
+  });
+
+  it("keeps the biggest gap when a smaller one is heard later", () => {
+    const { hub, get, now } = room({ phone: T0, laptop: T0 + 3 * HOUR });
+    get("laptop").add("milk");
+    hub.flush();
+    let calls = 0;
+    get("phone").subscribe(() => calls++);
+    now.phone = T0 + 2 * HOUR;
+    get("laptop").greet();
+    hub.flush();
+    expect(get("phone").clockTrouble.refused).toEqual([{ device: "laptop", aheadBy: 3 * HOUR, limit: 5 * MINUTE }]);
+    expect(calls).toBe(0);
+  });
+
+  it("shows the limit of another device that came back with a different one", () => {
+    const hub = new MemoryHub();
+    const clocks = { phone: T0, laptop: T0 + HOUR };
+    const phoneStorage = new FakeStorage();
+    const make = (name: "phone" | "laptop", options: { maxDrift?: number } = {}) =>
+      new Device({
+        id: name,
+        storage: name === "phone" ? phoneStorage : new FakeStorage(),
+        link: hub.link(),
+        now: () => clocks[name],
+        ...options,
+      });
+    const laptop = make("laptop");
+    const phone = make("phone", { maxDrift: 5 * MINUTE });
+    laptop.add("milk");
+    hub.flush();
+    expect(laptop.clockTrouble.refusedBy).toEqual([{ device: "phone", aheadBy: HOUR, limit: 5 * MINUTE }]);
+    let calls = 0;
+    laptop.subscribe(() => calls++);
+    phone.close();
+    const stricter = make("phone", { maxDrift: MINUTE });
+    laptop.greet();
+    hub.flush();
+    expect(stricter.clockTrouble.refused).toHaveLength(1);
+    expect(laptop.clockTrouble.refusedBy).toEqual([{ device: "phone", aheadBy: HOUR, limit: MINUTE }]);
+    expect(calls).toBe(1);
+  });
+
+  it("still calls the settings it was given for a refusal, and for being refused", () => {
+    const heard: string[] = [];
+    const peer: PeerSettings = {
+      onRefuse: (refusal) => heard.push(`refused ${refusal.from}`),
+      onRefusedBy: (refused) => heard.push(`refused by ${refused.by}`),
+    };
+    const { hub, get } = room({ phone: T0, laptop: T0 + HOUR }, { peer });
+    get("laptop").add("milk");
+    hub.flush();
+    expect(heard.sort()).toEqual(["refused by phone", "refused laptop"]);
   });
 
   it("takes everything in when it is given no limit", () => {
