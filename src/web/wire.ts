@@ -57,10 +57,17 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "slice", "count": groups, "buckets": [group numbers], "state": text }
  *
+ * and, to say that what a device sent was not taken because its clock is too far ahead
+ * of the receiver's:
+ *
+ *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
+ *     "kind": "refused", "aheadBy": milliseconds, "limit": milliseconds }
+ *
  * where `state` is the checklist as `encodeChecklist` writes it, so it is read
  * back, and checked, by the same code that reads a saved copy. A page from before
  * `summary` and `slice` existed refuses them as an unknown kind, and goes on
- * answering greetings with whole checklists.
+ * answering greetings with whole checklists; a page from before `refused` existed
+ * does the same with that one, and the device that sent it is simply not told.
  */
 export function encodeMessage(envelope: Envelope): string {
   const { from, to, message } = envelope;
@@ -86,6 +93,8 @@ export function encodeMessage(envelope: Envelope): string {
         buckets: message.buckets,
         state: encodeChecklist(message.state),
       });
+    case "refused":
+      return JSON.stringify({ ...head, kind: "refused", aheadBy: message.aheadBy, limit: message.limit });
   }
 }
 
@@ -102,12 +111,14 @@ const HELLO_KEYS = ["format", "version", "from", "to", "kind", "digest"];
 const STATE_KEYS = ["format", "version", "from", "to", "kind", "reply", "state"];
 const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "digest", "count", "digests"];
 const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets", "state"];
+const REFUSED_KEYS = ["format", "version", "from", "to", "kind", "aheadBy", "limit"];
 
 const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   hello: HELLO_KEYS,
   state: STATE_KEYS,
   summary: SUMMARY_KEYS,
   slice: SLICE_KEYS,
+  refused: REFUSED_KEYS,
 };
 
 /** The first key that is missing or extra, as a reason, or undefined when the keys are exactly these. */
@@ -167,12 +178,26 @@ export function decodeMessage(text: string): DecodedMessage {
     }
     return { ok: true, envelope: { from, to, message: { kind: "hello", digest: data.digest } } };
   }
+  if (kind === "refused") return decodeRefused(data, from, to);
   if (kind === "summary" || kind === "slice") return decodeGroups(kind, data, from, to);
   if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
   if (typeof data.state !== "string") return { ok: false, error: "state must be text" };
   const state = decodeChecklist(data.state);
   if (!state.ok) return { ok: false, error: `state: ${state.error}` };
   return { ok: true, envelope: { from, to, message: { kind: "state", state: state.state, reply: data.reply } } };
+}
+
+/** A length of time in a `refused` message: a finite number of milliseconds, not negative. */
+function isMilliseconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** Read what is particular to a `refused` message. It only makes sense when the stamp was further ahead than the limit. */
+function decodeRefused(data: Record<string, unknown>, from: string, to: string): DecodedMessage {
+  if (!isMilliseconds(data.aheadBy)) return { ok: false, error: "aheadBy must be a length of time in milliseconds" };
+  if (!isMilliseconds(data.limit)) return { ok: false, error: "limit must be a length of time in milliseconds" };
+  if (data.aheadBy <= data.limit) return { ok: false, error: "aheadBy must be more than limit" };
+  return { ok: true, envelope: { from, to, message: { kind: "refused", aheadBy: data.aheadBy, limit: data.limit } } };
 }
 
 /** The number of groups in a summary or a slice: a whole number from 1 up to the most. */

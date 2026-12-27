@@ -40,9 +40,14 @@ import { bucketRuns, splitState } from "./pieces";
  *   have as they are, in as many messages as it takes to keep each short (see
  *   `PeerOptions.pieceSize`). Either way it is a checklist that stands on its own, and
  *   merging it is all the receiver does.
+ * - `refused` tells a device that what it sent was not taken in, and why: the newest stamp
+ *   in it was `aheadBy` milliseconds ahead of the receiver's wall clock, and the receiver
+ *   allows `limit`. Either clock may be the wrong one; the message only says how far apart
+ *   they are. It asks for nothing and is never answered.
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
+  | { readonly kind: "refused"; readonly aheadBy: number; readonly limit: number }
   | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
   | {
       readonly kind: "summary";
@@ -236,6 +241,9 @@ export class Peer {
         return;
       case "slice":
         this.onSlice(from, message.count, message.buckets, message.state);
+        return;
+      case "refused":
+        // Nothing is done with it yet.
         return;
     }
   }
