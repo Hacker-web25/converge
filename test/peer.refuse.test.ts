@@ -61,22 +61,22 @@ describe("Peer refusing a checklist stamped too far ahead", () => {
     expect(home.refusals).toHaveLength(1);
   });
 
-  it("sends nothing back for a refused state, even when it asked for an answer", () => {
+  it("sends no checklist back for a refused state, even when it asked for one", () => {
     const ahead = device("ahead", NOW + HOUR);
     ahead.peer.add("milk");
     const home = device("home", NOW);
     home.peer.add("eggs");
     home.peer.receive("ahead", stateMessage(ahead.peer, true));
-    expect(home.sent).toEqual([]);
+    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused"]);
   });
 
-  it("sends nothing back for a refused slice", () => {
+  it("sends no checklist back for a refused slice", () => {
     const ahead = device("ahead", NOW + HOUR);
     ahead.peer.add("milk");
     const home = device("home", NOW);
     home.peer.add("eggs");
     home.peer.receive("ahead", sliceMessage(ahead.peer));
-    expect(home.sent).toEqual([]);
+    expect(home.sent.map((sent) => sent.message.kind)).toEqual(["refused"]);
   });
 
   it("leaves its clock where it was", () => {

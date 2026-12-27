@@ -78,6 +78,18 @@ export interface Refusal {
   readonly limit: number;
 }
 
+/**
+ * What a device is told when another device would not take what it sent: the other device
+ * is `by`, and its clock said the stamp was `aheadBy` milliseconds ahead, over a limit of `limit`.
+ * It means this device's clock and the other's are further apart than the other allows. It does
+ * not say which of the two is right.
+ */
+export interface RefusedBy {
+  readonly by: NodeId;
+  readonly aheadBy: number;
+  readonly limit: number;
+}
+
 /** Optional settings for a `Peer`. */
 export interface PeerOptions {
   /**
@@ -110,11 +122,19 @@ export interface PeerOptions {
   /**
    * Called each time this device refuses a checklist, or a part of one, because its newest
    * stamp is further ahead of this device's wall clock than the clock's `maxDrift` allows.
-   * Nothing from that message is merged or saved, and nothing is sent back for it. The
-   * sender offers the same again at its next greeting, so this can be called many times for
-   * one cause; whoever shows it to a person should show it once.
+   * Nothing from that message is merged or saved, and the only thing sent back is a
+   * `refused` message that tells the sender why. The sender offers the same again at its
+   * next greeting, so this can be called many times for one cause; whoever shows it to a
+   * person should show it once.
    */
   readonly onRefuse?: (refusal: Refusal) => void;
+  /**
+   * Called when another device sends a `refused` message: it would not take what this device
+   * sent, because its clock puts this device's newest stamp too far ahead. This device's
+   * changes will not reach it until the two clocks are closer, or the stamps are. The same
+   * cause is told again at every greeting, so whoever shows it to a person should show it once.
+   */
+  readonly onRefusedBy?: (refused: RefusedBy) => void;
   /**
    * A list with up to this many items is sent whole when another device is found to
    * differ; a longer one is compared group by group first. A whole list that short is
@@ -157,6 +177,7 @@ export class Peer {
 
   private readonly onChange: ((state: ChecklistState) => void) | undefined;
   private readonly onRefuse: ((refusal: Refusal) => void) | undefined;
+  private readonly onRefusedBy: ((refused: RefusedBy) => void) | undefined;
   private readonly wholeStateUpTo: number;
   private readonly pieceSize: number;
 
@@ -168,6 +189,7 @@ export class Peer {
   ) {
     this.onChange = options.onChange;
     this.onRefuse = options.onRefuse;
+    this.onRefusedBy = options.onRefusedBy;
     this.wholeStateUpTo = options.wholeStateUpTo ?? WHOLE_STATE_UP_TO;
     if (!Number.isSafeInteger(this.wholeStateUpTo) || this.wholeStateUpTo < 0) {
       throw new RangeError(`wholeStateUpTo must be a whole number, 0 or more, got ${this.wholeStateUpTo}`);
@@ -243,7 +265,8 @@ export class Peer {
         this.onSlice(from, message.count, message.buckets, message.state);
         return;
       case "refused":
-        // Nothing is done with it yet.
+        // It asks for nothing, and is not answered, so two devices that refuse each other do not go on forever.
+        this.onRefusedBy?.({ by: from, aheadBy: message.aheadBy, limit: message.limit });
         return;
     }
   }
@@ -322,7 +345,8 @@ export class Peer {
   /**
    * Merge a checklist, or a part of one, into this device's, saving first if that changes
    * anything. Returns what the device holds afterwards, or nothing if the message was refused
-   * because its stamps are too far ahead of this device's clock: then nothing was merged.
+   * because its stamps are too far ahead of this device's clock: then nothing was merged, and
+   * the sender has been told so.
    */
   private merge(from: NodeId, received: ChecklistState): ChecklistState | undefined {
     let merged: ChecklistState;
@@ -331,6 +355,7 @@ export class Peer {
     } catch (error) {
       if (!(error instanceof ClockDriftError)) throw error;
       this.onRefuse?.({ from, aheadBy: error.aheadBy, limit: error.limit });
+      this.send(from, { kind: "refused", aheadBy: error.aheadBy, limit: error.limit });
       return undefined;
     }
     // A duplicate or out-of-date message changes nothing, so it costs no save.
