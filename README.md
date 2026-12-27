@@ -236,7 +236,9 @@ The two devices live in one page. Add items on either one, switch a device's "On
 - [x] The tab page: each browser tab is one device, with a name of its own that survives a reload, that adopts copies left by closed tabs and changes its name when `onClash` fires
 - [x] Sending only the difference: item bundles, groups with fingerprints, `summary` and `slice` messages, replies in pieces, tested over a network that loses, repeats and reorders, and through the wire format
 - [x] A relay server so devices on different machines sync, not just tabs of one browser: a WebSocket server written by hand (frames, messages, handshake, rooms, close and ping handling, limits, origin list), a reconnecting `RelayLink` with a settings panel on the tab page, and tests through real sockets
-- [ ] Clearing tombstones once every device has seen a removal
-- [ ] Refusing stamps that are far ahead of the wall clock, and a migration for the saved format
-- [ ] Manual ordering of items and undo
-- [ ] A live demo and a licence
+- [x] A clock guard: a device refuses a list whose stamps are too far ahead of its own clock, tells the sender, and the tab page says so on both sides
+- [ ] Knowing what every device has seen: each device keeps the newest stamp it holds from every other device, saved with the list in a new version of the format, with a migration that reads version 1
+- [ ] Clearing tombstones once every device has seen a removal, with partitions, late joiners and devices that never come back handled
+- [ ] Manual ordering of items
+- [ ] Undo of a device's own changes
+- [ ] A live demo, a licence and a last read through of this README
