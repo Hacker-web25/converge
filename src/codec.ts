@@ -105,10 +105,26 @@ export function encodeSaved(state: ChecklistState, frontier: Frontier): string {
   return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
 }
 
-/** What `decodeChecklist` gives back: the checklist, or a reason the text is not one. */
+/**
+ * What `decodeChecklist` gives back: the checklist, with the frontier that went with it and the
+ * version of the layout it was written in, or a reason the text is not a checklist.
+ */
 export type DecodeResult =
-  | { readonly ok: true; readonly state: ChecklistState }
+  | {
+      readonly ok: true;
+      readonly state: ChecklistState;
+      /** The newest stamp held from each device. Worked out from the checklist for a version 1 document, which has none. */
+      readonly frontier: Frontier;
+      readonly version: number;
+    }
   | { readonly ok: false; readonly error: string };
+
+/** What the reader finds in a document. */
+interface Document {
+  readonly state: ChecklistState;
+  readonly frontier: Frontier;
+  readonly version: number;
+}
 
 /** Thrown inside the decoder to stop at the first problem. Never leaves this file. */
 class FormatError extends Error {}
@@ -198,7 +214,7 @@ function decodeRegister<T>(
   };
 }
 
-function read(text: string): ChecklistState {
+function read(text: string): Document {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -261,7 +277,10 @@ function read(text: string): ChecklistState {
   if (digestOf(state) !== written) {
     fail("$.digest", "does not match the content, so the copy is damaged");
   }
-  return state;
+  // A version 1 document has no frontier, because the device that wrote it did not keep one.
+  // The newest stamp held from each device is the best that can be said of it, and it is
+  // what such a device held, since nothing had been thrown away yet.
+  return { state, frontier: frontierOf(state), version: VERSION };
 }
 
 /**
@@ -271,10 +290,14 @@ function read(text: string): ChecklistState {
  * the disk or written by something else, so nothing in it is trusted. The
  * reader never throws: it returns either the checklist or a message naming the
  * first thing that was wrong and where, such as `$.fields[2][1].text.stamp.wall`.
+ *
+ * A device may have saved its checklist under an older version of the layout than the one it
+ * writes now, and it must still be able to open it. Reading an older version gives the same
+ * answer as a newer one would have, with whatever the older one lacked worked out from the rest.
  */
 export function decodeChecklist(text: string): DecodeResult {
   try {
-    return { ok: true, state: read(text) };
+    return { ok: true, ...read(text) };
   } catch (error) {
     if (error instanceof FormatError) return { ok: false, error: error.message };
     throw error;
