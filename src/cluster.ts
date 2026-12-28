@@ -126,10 +126,12 @@ export class Cluster {
     };
     const copies = this.stores.get(id);
     if (!copies) return new Peer(id, clock, send, settings);
+    const loaded = loadChecklist(copies);
     return new Peer(id, clock, send, {
       ...settings,
-      state: loadChecklist(copies).state,
-      onChange: (state) => saveChecklist(copies, state),
+      state: loaded.state,
+      frontier: loaded.frontier,
+      onChange: (state, frontier) => saveChecklist(copies, state, frontier),
     });
   }
 

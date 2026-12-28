@@ -1,6 +1,7 @@
 import { mergeChecklists, type ChecklistItem, type ChecklistState } from "../checklist";
 import { HybridClock, type WallClock } from "../clock";
 import { digestOf } from "../digest";
+import { frontierOf, mergeFrontiers, type Frontier } from "../frontier";
 import { Peer, type PeerSettings, type SyncMessage } from "../peer";
 import { loadChecklist, saveChecklist, type LoadResult } from "../persist";
 import { deviceCopies } from "./keys";
@@ -160,12 +161,15 @@ export class Device {
     this.loaded = loadChecklist(this.copies);
     const start = options.initial ? mergeChecklists(this.loaded.state, options.initial) : this.loaded.state;
     // Saved first, like every other change: a device never shows what it could not keep.
-    if (digestOf(start) !== digestOf(this.loaded.state)) this.save(start);
+    if (digestOf(start) !== digestOf(this.loaded.state)) {
+      this.save(start, mergeFrontiers(this.loaded.frontier, frontierOf(start)));
+    }
     const clock = new HybridClock(options.id, options.now, { maxDrift: options.maxDrift ?? DEFAULT_MAX_DRIFT });
     this.peer = new Peer(options.id, clock, (to, message) => this.send(to, message), {
       ...options.peer,
       state: start,
-      onChange: (state) => this.save(state),
+      frontier: this.loaded.frontier,
+      onChange: (state, frontier) => this.save(state, frontier),
       onRefuse: (refusal) => {
         this.refusedInThisMessage = true;
         this.stats.driftRefused++;
@@ -307,10 +311,10 @@ export class Device {
     this.link.close();
   }
 
-  /** Save a checklist to every copy. Throws a `SaveFailure` when it cannot. */
-  private save(state: ChecklistState): void {
+  /** Save a checklist and the frontier that goes with it to every copy. Throws a `SaveFailure` when it cannot. */
+  private save(state: ChecklistState, frontier: Frontier): void {
     try {
-      saveChecklist(this.copies, state);
+      saveChecklist(this.copies, state, frontier);
     } catch (error) {
       const failure = new SaveFailure(describe(error));
       this.lastFailure = failure.message;
@@ -327,6 +331,14 @@ export class Device {
   /** The whole checklist as this device has it, removed items included. */
   get state(): ChecklistState {
     return this.peer.state;
+  }
+
+  /**
+   * The newest stamp this device has held from each device, itself included. It is saved with
+   * the checklist and only grows. See `Frontier`.
+   */
+  get frontier(): Frontier {
+    return this.peer.frontier;
   }
 
   /** The items this device shows, oldest first. */
