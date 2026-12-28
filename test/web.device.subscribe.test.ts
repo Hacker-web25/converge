@@ -45,6 +45,10 @@ describe("hearing about changes to a device", () => {
     const { hub, a, b } = pair();
     a.add("milk");
     hub.flush();
+    // Each says once that it has the list, so that each knows the other has: that is news to a page.
+    a.greet();
+    b.greet();
+    hub.flush();
     const listener = vi.fn();
     a.subscribe(listener);
     b.subscribe(listener);

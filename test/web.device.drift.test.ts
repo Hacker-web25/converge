@@ -106,7 +106,7 @@ describe("Device with a limit on clock drift", () => {
     get("laptop").add("milk");
     hub.flush();
     expect(calls).toBe(1);
-    get("laptop").add("bread");
+    get("laptop").greet(); // the laptop offers the same list again at its next greeting
     hub.flush();
     // The same cause again, and nothing else changed: no reason to draw the page again.
     expect(calls).toBe(1);

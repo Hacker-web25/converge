@@ -158,6 +158,7 @@ export class Device {
   private readonly refusedFrom = new Map<string, ClockGap>();
   private readonly refusedByOthers = new Map<string, ClockGap>();
   private troubleVersion = 0;
+  private viewVersion = 0;
   private refusedInThisMessage = false;
 
   constructor(options: DeviceOptions) {
@@ -190,6 +191,10 @@ export class Device {
       onRefusedBy: (refused) => {
         this.noteGap(this.refusedByOthers, { device: refused.by, aheadBy: refused.aheadBy, limit: refused.limit });
         options.peer?.onRefusedBy?.(refused);
+      },
+      onView: (device, view) => {
+        this.viewVersion++;
+        options.peer?.onView?.(device, view);
       },
     });
     this.stopListening = this.link.listen((text) => this.hear(text));
@@ -239,6 +244,7 @@ export class Device {
     const before = this.digest();
     const failureBefore = this.lastFailure;
     const troubleBefore = this.troubleVersion;
+    const viewsBefore = this.viewVersion;
     this.refusedInThisMessage = false;
     try {
       this.peer.receive(from, message);
@@ -254,7 +260,14 @@ export class Device {
       if (!(error instanceof SaveFailure)) throw error;
       this.stats.notSaved++;
     }
-    if (this.digest() !== before || this.lastFailure !== failureBefore || this.troubleVersion !== troubleBefore) this.notify();
+    if (
+      this.digest() !== before ||
+      this.lastFailure !== failureBefore ||
+      this.troubleVersion !== troubleBefore ||
+      this.viewVersion !== viewsBefore
+    ) {
+      this.notify();
+    }
   }
 
   /**
@@ -278,10 +291,29 @@ export class Device {
   }
 
   /**
+   * The other devices this device knows of, by name. See `Peer.devices`. A tab that closed
+   * and a device that left for good stay in it, since nothing says they will not be back.
+   */
+  devices(): string[] {
+    return this.peer.devices();
+  }
+
+  /** What this device has seen another device hold: a lower bound on its frontier. See `Peer.seenBy`. */
+  seenBy(device: string): Frontier {
+    return this.peer.seenBy(device);
+  }
+
+  /** The devices not yet known to hold everything in this device's list. See `Peer.behind`. */
+  behind(): string[] {
+    return this.peer.behind();
+  }
+
+  /**
    * Call `listener` whenever what this device holds or says about itself changes: after an
    * edit made here, after a message from another device that changed the list, after one
    * that could not be saved (so `failure` changed), when another device is found whose clock
-   * is too far from this one's (so `clockTrouble` changed), and when a second device with the
+   * is too far from this one's (so `clockTrouble` changed), when a message shows more of what another
+   * device holds (so `seenBy`, `devices` or `behind` may have changed), and when a second device with the
    * same name is found. The listener is not called for an edit that was refused, or for a
    * message that changed nothing. Returns a function that stops it. A closed device calls no
    * listener. A listener that throws stops the call that was notifying it, so keep listeners short.
