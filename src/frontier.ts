@@ -70,3 +70,35 @@ export function mergeFrontiers(a: Frontier, b: Frontier): Frontier {
   }
   return merged ?? a;
 }
+
+/** True when the frontier holds a stamp from the stamp's device that is as new as it or newer. */
+export function covers(frontier: Frontier, stamp: Hlc): boolean {
+  const held = frontier.get(stamp.node);
+  return held !== undefined && compareHlc(held, stamp) >= 0;
+}
+
+/** True when `a` covers every stamp in `b`: nothing in `b` is newer than what `a` holds. */
+export function dominates(a: Frontier, b: Frontier): boolean {
+  for (const stamp of b.values()) {
+    if (!covers(a, stamp)) return false;
+  }
+  return true;
+}
+
+/** True when the two frontiers hold the same stamp for the same devices, whatever order they were made in. */
+export function sameFrontier(a: Frontier, b: Frontier): boolean {
+  return a.size === b.size && dominates(a, b) && dominates(b, a);
+}
+
+/**
+ * The newest stamp in a frontier, whichever device it is from, or undefined for an empty one.
+ * A device's clock has to be moved past it on starting, so that nothing the device writes
+ * afterwards can be given a stamp it already used.
+ */
+export function newestStamp(frontier: Frontier): Hlc | undefined {
+  let newest: Hlc | undefined;
+  for (const stamp of frontier.values()) {
+    if (newest === undefined || compareHlc(stamp, newest) > 0) newest = stamp;
+  }
+  return newest;
+}
