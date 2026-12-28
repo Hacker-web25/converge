@@ -15,6 +15,7 @@ import {
 } from "./checklist";
 import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
+import { emptyFrontier, frontierOf, mergeFrontiers, type Frontier } from "./frontier";
 import type { NodeId } from "./network";
 import { bucketRuns, splitState } from "./pieces";
 
@@ -105,8 +106,8 @@ export interface PeerOptions {
    */
   readonly state?: ChecklistState;
   /**
-   * Called with the new checklist just before it replaces the current one, for
-   * every local edit and for every received state that changes the checklist.
+   * Called with the new checklist, and the device's new frontier, just before they replace the
+   * current ones, for every local edit and for every received state that changes the checklist.
    * It is where a device saves.
    *
    * Because it runs before the change takes effect, and a device only ever
@@ -118,7 +119,7 @@ export interface PeerOptions {
    * A received state that was dropped this way is not lost: the sender will
    * offer it again at its next greeting.
    */
-  readonly onChange?: (state: ChecklistState) => void;
+  readonly onChange?: (state: ChecklistState, frontier: Frontier) => void;
   /**
    * Called each time this device refuses a checklist, or a part of one, because its newest
    * stamp is further ahead of this device's wall clock than the clock's `maxDrift` allows.
@@ -175,7 +176,14 @@ export class Peer {
   /** This device's copy of the checklist. Replaced, never changed in place. */
   state: ChecklistState = emptyChecklist();
 
-  private readonly onChange: ((state: ChecklistState) => void) | undefined;
+  /**
+   * The newest stamp this device has held from each device, itself included. It only grows, and
+   * unlike `frontierOf(state)` it does not fall when a write is replaced by a newer one and its
+   * stamp goes with it. It is never behind the checklist. Replaced, never changed in place.
+   */
+  frontier: Frontier = emptyFrontier();
+
+  private readonly onChange: ((state: ChecklistState, frontier: Frontier) => void) | undefined;
   private readonly onRefuse: ((refusal: Refusal) => void) | undefined;
   private readonly onRefusedBy: ((refused: RefusedBy) => void) | undefined;
   private readonly wholeStateUpTo: number;
@@ -200,6 +208,7 @@ export class Peer {
     }
     if (options.state) {
       this.state = options.state;
+      this.frontier = frontierOf(options.state);
       const newest = latestStamp(options.state);
       if (newest) clock.adopt(newest);
     }
@@ -210,10 +219,16 @@ export class Peer {
     return listItems(this.state);
   }
 
-  /** Hand a new checklist to `onChange`, then make it this device's checklist. */
+  /**
+   * Hand a new checklist, and the frontier that goes with it, to `onChange`, then make them
+   * this device's. The frontier takes in what the new checklist holds and keeps everything it
+   * held before, which a checklist that has had a stamp written over may no longer show.
+   */
   private commit(next: ChecklistState): void {
-    this.onChange?.(next);
+    const frontier = mergeFrontiers(this.frontier, frontierOf(next));
+    this.onChange?.(next, frontier);
     this.state = next;
+    this.frontier = frontier;
   }
 
   /** Add an item. Returns its id. */
