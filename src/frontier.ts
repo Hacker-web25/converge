@@ -1,5 +1,7 @@
 import { stampsOf, type ChecklistState } from "./checklist";
 import { compareHlc, type Hlc } from "./hlc";
+import { byCode } from "./order";
+import { tagOf } from "./orset";
 
 /**
  * The newest stamp a device holds from each device that has written something it holds, itself
@@ -101,4 +103,13 @@ export function newestStamp(frontier: Frontier): Hlc | undefined {
     if (newest === undefined || compareHlc(stamp, newest) > 0) newest = stamp;
   }
   return newest;
+}
+
+/**
+ * A text form of a frontier that is the same for frontiers that hold the same stamps, however
+ * they were built: one tag per device, sorted by the device's name. It is what a saved
+ * document's digest is made from.
+ */
+export function canonicalFrontier(frontier: Frontier): string {
+  return JSON.stringify([...frontier.values()].sort((a, b) => byCode(a.node, b.node)).map(tagOf));
 }

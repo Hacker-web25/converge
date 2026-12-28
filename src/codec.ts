@@ -1,5 +1,6 @@
 import type { ChecklistState, ItemFields } from "./checklist";
-import { digestOf } from "./digest";
+import { digestOf, fingerprintOf } from "./digest";
+import { canonicalFrontier, dominates, frontierOf, type Frontier } from "./frontier";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
@@ -9,10 +10,16 @@ import { parseTag, tagOf, type OrSetState } from "./orset";
 export const FORMAT = "converge-checklist";
 
 /**
- * Version of the layout below. A reader that meets a version it does not know
- * must refuse the data rather than guess at it.
+ * Version of the layout of a checklist on its own, which is what sync messages carry. A reader
+ * that meets a version it does not know must refuse the data rather than guess at it.
  */
 export const VERSION = 1;
+
+/**
+ * Version of the layout of what a device saves: the checklist and the frontier, the newest
+ * stamp the device has held from each device. See `encodeSaved`.
+ */
+export const SAVED_VERSION = 2;
 
 function encodeStamp(stamp: Hlc) {
   return { wall: stamp.wall, counter: stamp.counter, node: stamp.node };
@@ -47,6 +54,12 @@ function encodeRegister<T>(register: LwwRegister<T>) {
  * be any string at all, including `__proto__`.
  */
 export function encodeChecklist(state: ChecklistState): string {
+  const digest = digestOf(state);
+  return JSON.stringify({ format: FORMAT, version: VERSION, ...encodeBody(state), digest });
+}
+
+/** The parts of a document that are the same in both versions, each in its sorted order. */
+function encodeBody(state: ChecklistState) {
   const adds = [...state.items.adds].sort(([a], [b]) => byCode(a, b));
   const removed = [...state.items.removed].sort(byCode);
   const fields = [...state.fields]
@@ -55,8 +68,41 @@ export function encodeChecklist(state: ChecklistState): string {
       id,
       { text: encodeRegister(item.text), done: encodeRegister(item.done) },
     ]);
-  const digest = digestOf(state);
-  return JSON.stringify({ format: FORMAT, version: VERSION, adds, removed, fields, digest });
+  return { adds, removed, fields };
+}
+
+/**
+ * The digest of a saved document: a fingerprint of the checklist's digest and of the frontier,
+ * so damage to either one shows.
+ */
+function savedDigest(state: ChecklistState, frontier: Frontier): string {
+  return fingerprintOf(`${digestOf(state)}:${canonicalFrontier(frontier)}`);
+}
+
+/**
+ * Write what a device saves: its checklist and its frontier, the newest stamp it has held from
+ * each device. The frontier has to be at least as far on as the checklist, which it always is for
+ * a device that keeps it up to date, and this throws a `RangeError` when it is not, because the
+ * reader would refuse such a document.
+ *
+ * Layout, version 2: the same as version 1, with the frontier before the digest.
+ *
+ *   { "format": "converge-checklist", "version": 2,
+ *     "adds": ..., "removed": ..., "fields": ...,
+ *     "frontier": [{ "wall", "counter", "node" }, ...],
+ *     "digest":   "14 hex digits" }
+ *
+ * The frontier has one stamp for each device, in order of the devices' names. Here the digest is
+ * a fingerprint of the checklist's digest and the frontier together, so a change to either shows
+ * up in it. Sync messages go on carrying the checklist alone, in version 1.
+ */
+export function encodeSaved(state: ChecklistState, frontier: Frontier): string {
+  if (!dominates(frontier, frontierOf(state))) {
+    throw new RangeError("the frontier is behind a stamp in the checklist");
+  }
+  const stamps = [...frontier.values()].sort((a, b) => byCode(a.node, b.node)).map(encodeStamp);
+  const digest = savedDigest(state, frontier);
+  return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
 }
 
 /** What `decodeChecklist` gives back: the checklist, or a reason the text is not one. */
