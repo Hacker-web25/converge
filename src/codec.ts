@@ -1,6 +1,6 @@
-import type { ChecklistState, ItemFields } from "./checklist";
+import { stampsOf, type ChecklistState, type ItemFields } from "./checklist";
 import { digestOf, fingerprintOf } from "./digest";
-import { canonicalFrontier, dominates, frontierOf, type Frontier } from "./frontier";
+import { canonicalFrontier, covers, dominates, frontierOf, type Frontier } from "./frontier";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
@@ -214,6 +214,28 @@ function decodeRegister<T>(
   };
 }
 
+/** The keys of a version 1 document, and of a version 2 one, which has the frontier as well. */
+const CHECKLIST_KEYS = ["format", "version", "adds", "removed", "fields", "digest"];
+const SAVED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "digest"];
+
+/**
+ * A frontier as `encodeSaved` writes it: stamps with one for each device, in order of the
+ * devices' names, so that no device is there twice and the text of equal frontiers is equal.
+ */
+function decodeFrontier(value: unknown, path: string): Frontier {
+  const frontier = new Map<string, Hlc>();
+  let before: string | undefined;
+  expectArray(value, path).forEach((entry, i) => {
+    const stamp = decodeStamp(entry, `${path}[${i}]`);
+    if (before !== undefined && byCode(before, stamp.node) >= 0) {
+      fail(`${path}[${i}].node`, "is not after the one before it, so it is out of order or appears twice");
+    }
+    before = stamp.node;
+    frontier.set(stamp.node, stamp);
+  });
+  return frontier;
+}
+
 function read(text: string): Document {
   let parsed: unknown;
   try {
@@ -222,10 +244,16 @@ function read(text: string): Document {
     return fail("$", `not valid JSON (${error instanceof Error ? error.message : "unreadable"})`);
   }
 
-  const doc = expectObject(parsed, "$", ["format", "version", "adds", "removed", "fields", "digest"]);
+  // The version decides which keys the document must have, so it is looked at first. Anything
+  // that is not version 2 is held to the keys of version 1, and refused for its version below.
+  const saved = isRecord(parsed) && parsed.version === SAVED_VERSION;
+  const doc = expectObject(parsed, "$", saved ? SAVED_KEYS : CHECKLIST_KEYS);
   if (doc.format !== FORMAT) fail("$.format", `must be "${FORMAT}"`);
-  if (doc.version !== VERSION) {
-    fail("$.version", `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}`);
+  if (doc.version !== VERSION && doc.version !== SAVED_VERSION) {
+    fail(
+      "$.version",
+      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION} and ${SAVED_VERSION}`,
+    );
   }
 
   const adds = new Map<string, string>();
@@ -271,20 +299,31 @@ function read(text: string): Document {
   const items: OrSetState = { adds, removed };
   const state: ChecklistState = { items, fields };
 
-  // Checked last, so a document with a visible fault is told apart from one that
-  // looks fine but no longer matches what was written (a flipped bit in a value).
-  const written = expectString(doc.digest, "$.digest");
-  if (digestOf(state) !== written) {
-    fail("$.digest", "does not match the content, so the copy is damaged");
-  }
   // A version 1 document has no frontier, because the device that wrote it did not keep one.
   // The newest stamp held from each device is the best that can be said of it, and it is
   // what such a device held, since nothing had been thrown away yet.
-  return { state, frontier: frontierOf(state), version: VERSION };
+  let frontier = frontierOf(state);
+  if (saved) {
+    frontier = decodeFrontier(doc.frontier, "$.frontier");
+    // A device has held every stamp in its checklist, so its frontier cannot be behind one.
+    for (const stamp of stampsOf(state)) {
+      if (!covers(frontier, stamp)) {
+        fail("$.frontier", `is behind ${JSON.stringify(stamp.node)} at ${tagOf(stamp)}, which the checklist holds`);
+      }
+    }
+  }
+
+  // Checked last, so a document with a visible fault is told apart from one that
+  // looks fine but no longer matches what was written (a flipped bit in a value).
+  const written = expectString(doc.digest, "$.digest");
+  if ((saved ? savedDigest(state, frontier) : digestOf(state)) !== written) {
+    fail("$.digest", "does not match the content, so the copy is damaged");
+  }
+  return { state, frontier, version: saved ? SAVED_VERSION : VERSION };
 }
 
 /**
- * Read a checklist back from text made by `encodeChecklist`.
+ * Read a checklist back from text made by `encodeChecklist` or `encodeSaved`.
  *
  * The text may come from a file that was cut short, edited by hand, damaged by
  * the disk or written by something else, so nothing in it is trusted. The
