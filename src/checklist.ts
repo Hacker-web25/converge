@@ -150,7 +150,12 @@ export function mergeChecklists(a: ChecklistState, b: ChecklistState): Checklist
   return { items: mergeOrSets(a.items, b.items), fields };
 }
 
-function* allStamps(state: ChecklistState): Iterable<Hlc> {
+/**
+ * Every stamp the checklist holds: those of both registers of each item, and the tag of each
+ * add and each removal marker. A stamp can come up more than once. Item ids are tags too, but
+ * each is older than the registers written with it by the same device, so it adds nothing.
+ */
+export function* stampsOf(state: ChecklistState): Iterable<Hlc> {
   for (const fields of state.fields.values()) {
     yield fields.text.stamp;
     yield fields.done.stamp;
@@ -171,7 +176,7 @@ function* allStamps(state: ChecklistState): Iterable<Hlc> {
  */
 export function latestStamp(state: ChecklistState): Hlc | undefined {
   let latest: Hlc | undefined;
-  for (const stamp of allStamps(state)) {
+  for (const stamp of stampsOf(state)) {
     if (!latest || compareHlc(stamp, latest) > 0) latest = stamp;
   }
   return latest;
