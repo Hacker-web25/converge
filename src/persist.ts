@@ -1,6 +1,7 @@
 import { emptyChecklist, mergeChecklists, type ChecklistState } from "./checklist";
-import { decodeChecklist, encodeChecklist } from "./codec";
+import { decodeChecklist, encodeSaved } from "./codec";
 import { canonicalForm } from "./digest";
+import { emptyFrontier, frontierOf, mergeFrontiers, sameFrontier, type Frontier } from "./frontier";
 import type { Store } from "./store";
 
 function needCopies(copies: readonly Store[]): void {
@@ -8,15 +9,17 @@ function needCopies(copies: readonly Store[]): void {
 }
 
 /** What a copy holds, if it holds a complete document that passes every check. */
-function readable(copy: Store): ChecklistState | undefined {
+function readable(copy: Store): { state: ChecklistState; frontier: Frontier } | undefined {
   const text = copy.read();
   if (text === undefined) return undefined;
   const decoded = decodeChecklist(text);
-  return decoded.ok ? decoded.state : undefined;
+  return decoded.ok ? { state: decoded.state, frontier: decoded.frontier } : undefined;
 }
 
 /**
- * Save a checklist to every copy, one after the other.
+ * Save a checklist and its frontier to every copy, one after the other. The frontier is the newest
+ * stamp the device has held from each device, which can be further on than the checklist (see
+ * `Frontier`). Without one, the frontier of the checklist is saved.
  *
  * A store can be cut short by a crash part way through a write, leaving a
  * half-written document. Writing the copies strictly one at a time means a
@@ -42,19 +45,31 @@ function readable(copy: Store): ChecklistState | undefined {
  * has no good copy either: a crash then can leave nothing readable, though
  * there was nothing to lose.
  */
-export function saveChecklist(copies: readonly Store[], state: ChecklistState): void {
+export function saveChecklist(
+  copies: readonly Store[],
+  state: ChecklistState,
+  frontier: Frontier = frontierOf(state),
+): void {
   needCopies(copies);
-  const text = encodeChecklist(state);
+  const text = encodeSaved(state, frontier);
   const held = copies.map(readable);
+  // What the device has is the checklist and the frontier, and a copy can be behind in either: a
+  // frontier can move on while the checklist stays the same, once data can be thrown away.
   let newest = emptyChecklist();
-  for (const copy of held) if (copy) newest = mergeChecklists(newest, copy);
+  let newestFrontier = emptyFrontier();
+  for (const copy of held) {
+    if (!copy) continue;
+    newest = mergeChecklists(newest, copy.state);
+    newestFrontier = mergeFrontiers(newestFrontier, copy.frontier);
+  }
   const target = canonicalForm(newest);
 
   const upToDate: Store[] = [];
   const behind: Store[] = [];
   copies.forEach((copy, index) => {
     const holds = held[index];
-    (holds && canonicalForm(holds) === target ? upToDate : behind).push(copy);
+    const current = holds && canonicalForm(holds.state) === target && sameFrontier(holds.frontier, newestFrontier);
+    (current ? upToDate : behind).push(copy);
   });
   for (const copy of [...behind, ...upToDate]) copy.write(text);
 }
@@ -80,9 +95,22 @@ export type LoadOutcome = "fresh" | "ok" | "recovered" | "unreadable";
 
 export interface LoadResult {
   readonly state: ChecklistState;
+  /**
+   * The newest stamp the device held from each device, joined over every copy that could be
+   * read. Never behind the checklist. A copy saved before there were frontiers has the
+   * frontier of its checklist.
+   */
+  readonly frontier: Frontier;
   readonly outcome: LoadOutcome;
   /** One report per copy, in the order the copies were given. */
   readonly copies: readonly CopyReport[];
+  /**
+   * The version of the layout each copy was written in, in the order the copies were given, or
+   * undefined for a copy that is missing or damaged. A copy in an older version is read as it
+   * always was and is not rewritten here, since loading only reads; the next save writes every
+   * copy in the newest version.
+   */
+  readonly versions: readonly (number | undefined)[];
 }
 
 /**
@@ -101,24 +129,30 @@ export interface LoadResult {
 export function loadChecklist(copies: readonly Store[]): LoadResult {
   needCopies(copies);
   let state = emptyChecklist();
+  let frontier = emptyFrontier();
   const reports: CopyReport[] = [];
+  const versions: (number | undefined)[] = [];
   for (const copy of copies) {
     const text = copy.read();
     if (text === undefined) {
       reports.push({ status: "missing" });
+      versions.push(undefined);
       continue;
     }
     const decoded = decodeChecklist(text);
     if (decoded.ok) {
       state = mergeChecklists(state, decoded.state);
+      frontier = mergeFrontiers(frontier, decoded.frontier);
       reports.push({ status: "ok" });
+      versions.push(decoded.version);
     } else {
       reports.push({ status: "damaged", error: decoded.error });
+      versions.push(undefined);
     }
   }
   const good = reports.filter((report) => report.status === "ok").length;
   const damaged = reports.filter((report) => report.status === "damaged").length;
   const outcome: LoadOutcome =
     good > 0 ? (damaged > 0 ? "recovered" : "ok") : damaged > 0 ? "unreadable" : "fresh";
-  return { state, outcome, copies: reports };
+  return { state, frontier, outcome, copies: reports, versions };
 }

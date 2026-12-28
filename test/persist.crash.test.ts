@@ -9,8 +9,9 @@ import {
   type ChecklistState,
 } from "../src/checklist";
 import { HybridClock } from "../src/clock";
-import { decodeChecklist, encodeChecklist } from "../src/codec";
+import { decodeChecklist, encodeSaved } from "../src/codec";
 import { canonicalForm } from "../src/digest";
+import { frontierOf } from "../src/frontier";
 import { loadChecklist, saveChecklist } from "../src/persist";
 import type { Store } from "../src/store";
 import { simulateChecklist } from "./helpers/checklist-sim";
@@ -18,6 +19,11 @@ import { mulberry32, pick, randomInt } from "./helpers/prng";
 import { Crash, TearingStore, type TearMode } from "./helpers/tearing-store";
 
 const SLOW_TEST_MS = 60_000;
+
+/** The document `saveChecklist` writes for a device that holds no more than its checklist. */
+function savedText(state: ChecklistState): string {
+  return encodeSaved(state, frontierOf(state));
+}
 const MODES: TearMode[] = ["truncate", "overlay"];
 
 /** An older checklist and the newer one that follows it: every edit only ever adds to what was there. */
@@ -48,7 +54,7 @@ function simulatedSteps(count: number): Step[] {
     const older = pick(random, snapshots);
     const newer = mergeChecklists(older, pick(random, snapshots));
     // Keep the documents small so that every crash point can be tried.
-    if (canonicalForm(older) !== canonicalForm(newer) && encodeChecklist(newer).length < 3_000) {
+    if (canonicalForm(older) !== canonicalForm(newer) && savedText(newer).length < 3_000) {
       steps.push({ label: `random history ${seed}`, older, newer });
     }
   }
@@ -57,7 +63,7 @@ function simulatedSteps(count: number): Step[] {
 
 /** Save `newer` over copies holding `older`, with copy `crashing` torn after `keep` characters. */
 function crashDuringSave(step: Step, copies: number, crashing: number, keep: number, mode: TearMode) {
-  const olderText = encodeChecklist(step.older);
+  const olderText = savedText(step.older);
   const stores = Array.from({ length: copies }, () => new TearingStore(olderText));
   stores[crashing]?.tearNextWrite(keep, mode);
   expect(() => saveChecklist(stores, step.newer)).toThrow(Crash);
@@ -74,7 +80,7 @@ describe("crash in the middle of saving, with two copies", () => {
       for (const step of steps) {
         const older = canonicalForm(step.older);
         const newer = canonicalForm(step.newer);
-        const length = encodeChecklist(step.newer).length;
+        const length = savedText(step.newer).length;
         for (const mode of MODES) {
           for (const crashing of [0, 1]) {
             // Every length from nothing written to everything written.
@@ -97,7 +103,7 @@ describe("crash in the middle of saving, with two copies", () => {
 
   it("loads the newer checklist once the first copy is fully written", () => {
     for (const step of handBuiltSteps()) {
-      const length = encodeChecklist(step.newer).length;
+      const length = savedText(step.newer).length;
       const stores = crashDuringSave(step, 2, 0, length, "truncate");
       expect(canonicalForm(loadChecklist(stores).state), step.label).toBe(canonicalForm(step.newer));
     }
@@ -127,7 +133,7 @@ describe("crash in the middle of saving, with two copies", () => {
     for (const step of handBuiltSteps()) {
       const older = canonicalForm(step.older);
       const newer = canonicalForm(step.newer);
-      const length = encodeChecklist(step.newer).length;
+      const length = savedText(step.newer).length;
       for (const crashing of [0, 1, 2]) {
         for (let keep = 0; keep <= length; keep += 5) {
           const result = loadChecklist(crashDuringSave(step, 3, crashing, keep, "truncate"));
@@ -148,7 +154,7 @@ describe("crash in the middle of saving, with a single copy", () => {
     for (const step of handBuiltSteps()) {
       const older = canonicalForm(step.older);
       const newer = canonicalForm(step.newer);
-      const length = encodeChecklist(step.newer).length;
+      const length = savedText(step.newer).length;
       characters += length;
       for (let keep = 0; keep <= length; keep++) {
         const got = canonicalForm(loadChecklist(crashDuringSave(step, 1, 0, keep, mode)).state);
@@ -189,7 +195,7 @@ describe("crash in the middle of the very first save", () => {
     if (!step) throw new Error("no steps");
     const empty = canonicalForm(emptyChecklist());
     const newer = canonicalForm(step.newer);
-    const length = encodeChecklist(step.newer).length;
+    const length = savedText(step.newer).length;
     for (let keep = 0; keep <= length; keep++) {
       const stores = [new TearingStore(), new TearingStore()];
       stores[0]?.tearNextWrite(keep, "truncate");
@@ -205,13 +211,13 @@ type Saver = (copies: readonly Store[], state: ChecklistState) => void;
 
 /** The first way to save: the same order every time. A crash always lands on the first copy first. */
 const inGivenOrder: Saver = (copies, state) => {
-  const text = encodeChecklist(state);
+  const text = savedText(state);
   for (const copy of copies) copy.write(text);
 };
 
 /** The second: damaged or missing copies first, so a copy that is already bad is replaced before a good one is touched. */
 const damagedFirst: Saver = (copies, state) => {
-  const text = encodeChecklist(state);
+  const text = savedText(state);
   const readable = (copy: Store) => {
     const stored = copy.read();
     return stored !== undefined && decodeChecklist(stored).ok;
@@ -256,7 +262,7 @@ function walk(save: Saver, seed: number): Walk {
 
   for (const next of chain.slice(1)) {
     if (random() < 0.5) {
-      const length = encodeChecklist(next).length;
+      const length = savedText(next).length;
       pick(random, copies).tearNextWrite(randomInt(random, length + 1), pick(random, MODES));
     }
     try {

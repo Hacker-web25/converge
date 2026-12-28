@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { addItem, emptyChecklist, listItems, removeItem, type ChecklistState } from "../src/checklist";
 import { HybridClock } from "../src/clock";
-import { encodeChecklist } from "../src/codec";
+import { encodeSaved } from "../src/codec";
 import { canonicalForm } from "../src/digest";
+import { frontierOf } from "../src/frontier";
 import { loadChecklist, saveChecklist } from "../src/persist";
 import { MemoryStore, type Store } from "../src/store";
+
+/** The document `saveChecklist` writes for a device that holds no more than its checklist. */
+function savedText(state: ChecklistState): string {
+  return encodeSaved(state, frontierOf(state));
+}
 
 function listWith(node: string, wall: number, ...texts: string[]): ChecklistState {
   const clock = new HybridClock(node, () => wall);
@@ -35,7 +41,7 @@ describe("saveChecklist", () => {
     const copies = [new MemoryStore(), new MemoryStore(), new MemoryStore()];
     const state = listWith("phone", 1_000, "milk", "eggs");
     saveChecklist(copies, state);
-    for (const copy of copies) expect(copy.read()).toBe(encodeChecklist(state));
+    for (const copy of copies) expect(copy.read()).toBe(savedText(state));
   });
 
   it("replaces what was stored", () => {
@@ -43,7 +49,7 @@ describe("saveChecklist", () => {
     saveChecklist([copy], listWith("phone", 1_000, "milk"));
     const later = listWith("phone", 2_000, "milk", "eggs");
     saveChecklist([copy], later);
-    expect(copy.read()).toBe(encodeChecklist(later));
+    expect(copy.read()).toBe(savedText(later));
   });
 
   it("writes the copies one at a time, in the order given", () => {
@@ -83,7 +89,7 @@ describe("saveChecklist", () => {
   describe("the order of the writes", () => {
     const older = listWith("phone", 1_000, "milk");
     const newer = listWith("phone", 1_000, "milk", "eggs");
-    const upToDate = (state = older) => new MemoryStore(encodeChecklist(state));
+    const upToDate = (state = older) => new MemoryStore(savedText(state));
     /** A store that remembers when it was written. */
     function logged(inner: Store, name: string, order: string[]): Store {
       return { read: () => inner.read(), write: (text) => (order.push(name), inner.write(text)) };
@@ -123,7 +129,7 @@ describe("saveChecklist", () => {
 
     it("counts a copy with a flipped character as damaged", () => {
       const order: string[] = [];
-      const flipped = encodeChecklist(older).replace("milk", "mink");
+      const flipped = savedText(older).replace("milk", "mink");
       saveChecklist([logged(upToDate(), "good", order), logged(new MemoryStore(flipped), "flipped", order)], newer);
       expect(order).toEqual(["flipped", "good"]);
     });
@@ -132,7 +138,7 @@ describe("saveChecklist", () => {
       const current = upToDate(newer);
       const before = current.read();
       const failing: Store = {
-        read: () => encodeChecklist(older),
+        read: () => savedText(older),
         write: () => {
           throw new Error("disk full");
         },
@@ -175,7 +181,7 @@ describe("loadChecklist", () => {
     const bad = new MemoryStore();
     const state = listWith("phone", 1_000, "milk", "eggs");
     saveChecklist([good], state);
-    bad.write(encodeChecklist(state).slice(0, 100));
+    bad.write(savedText(state).slice(0, 100));
     const result = loadChecklist([bad, good]);
     expect(result.outcome).toBe("recovered");
     expect(result.state).toEqual(state);
@@ -195,8 +201,8 @@ describe("loadChecklist", () => {
     const clock = new HybridClock("phone", () => 1_000);
     const first = addItem(emptyChecklist(), clock, "milk");
     const later = removeItem(addItem(first.state, clock, "eggs").state, first.id);
-    const older = new MemoryStore(encodeChecklist(first.state));
-    const newer = new MemoryStore(encodeChecklist(later));
+    const older = new MemoryStore(savedText(first.state));
+    const newer = new MemoryStore(savedText(later));
     for (const copies of [[older, newer], [newer, older]]) {
       const result = loadChecklist(copies);
       expect(result.outcome).toBe("ok");
@@ -205,15 +211,15 @@ describe("loadChecklist", () => {
   });
 
   it("merges copies that differ in other ways, as it would two devices", () => {
-    const a = new MemoryStore(encodeChecklist(listWith("phone", 1_000, "milk")));
-    const b = new MemoryStore(encodeChecklist(listWith("laptop", 2_000, "eggs")));
+    const a = new MemoryStore(savedText(listWith("phone", 1_000, "milk")));
+    const b = new MemoryStore(savedText(listWith("laptop", 2_000, "eggs")));
     const texts = listItems(loadChecklist([a, b]).state).map((item) => item.text);
     expect(texts.sort()).toEqual(["eggs", "milk"]);
   });
 
   it("reports unreadable, with an empty checklist, when everything stored is damaged", () => {
     const state = listWith("phone", 1_000, "milk");
-    const text = encodeChecklist(state);
+    const text = savedText(state);
     const a = new MemoryStore(text.slice(0, 40));
     const b = new MemoryStore("not a checklist");
     const result = loadChecklist([a, b]);
@@ -229,7 +235,7 @@ describe("loadChecklist", () => {
 
   it("never writes: damaged copies are left exactly as they were", () => {
     const a = new MemoryStore("junk");
-    const b = new MemoryStore(encodeChecklist(listWith("phone", 1_000, "milk")).slice(0, 30));
+    const b = new MemoryStore(savedText(listWith("phone", 1_000, "milk")).slice(0, 30));
     const before = [a.read(), b.read()];
     loadChecklist([a, b]);
     expect([a.read(), b.read()]).toEqual(before);
