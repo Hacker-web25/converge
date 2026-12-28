@@ -41,3 +41,32 @@ export function frontierOf(state: ChecklistState): Frontier {
 }
 
 const frontiers = new WeakMap<ChecklistState, Frontier>();
+
+/**
+ * Take one stamp in. The result holds it when it is newer than what the frontier held from
+ * that device, and is the frontier itself, untouched, when it is not.
+ */
+export function observe(frontier: Frontier, stamp: Hlc): Frontier {
+  const held = frontier.get(stamp.node);
+  if (held !== undefined && compareHlc(stamp, held) <= 0) return frontier;
+  const next = new Map(frontier);
+  next.set(stamp.node, stamp);
+  return next;
+}
+
+/**
+ * Join two frontiers: for each device, the newer of the two stamps. It is the frontier of a
+ * device that held everything both held. Like the merges it goes with, it gives the same
+ * answer in any order and however often it is repeated. It returns `a` itself when `b` adds
+ * nothing to it.
+ */
+export function mergeFrontiers(a: Frontier, b: Frontier): Frontier {
+  let merged: Map<string, Hlc> | undefined;
+  for (const [node, stamp] of b) {
+    const held = (merged ?? a).get(node);
+    if (held !== undefined && compareHlc(stamp, held) <= 0) continue;
+    merged ??= new Map(a);
+    merged.set(node, stamp);
+  }
+  return merged ?? a;
+}
