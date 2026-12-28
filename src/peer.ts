@@ -14,8 +14,9 @@ import {
 } from "./checklist";
 import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
-import { emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
+import { dominates, emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
 import type { NodeId } from "./network";
+import { byCode } from "./order";
 import { bucketRuns, splitState } from "./pieces";
 
 /**
@@ -290,6 +291,29 @@ export class Peer {
    */
   seenBy(device: NodeId): Frontier {
     return this.views.get(device) ?? emptyFrontier();
+  }
+
+  /**
+   * The other devices this one knows of, by name: the ones it holds a stamp from, and the ones
+   * that have sent it something it could learn from. A device that has never written and has
+   * never been heard from is not known. There is no way to tell that a device has left for
+   * good, so a name stays for as long as this device does.
+   */
+  devices(): NodeId[] {
+    const names = new Set<NodeId>([...this.frontier.keys(), ...this.views.keys()]);
+    names.delete(this.id);
+    return [...names].sort(byCode);
+  }
+
+  /**
+   * The devices that are not known to hold every stamp in this device's checklist. A device
+   * that has caught up with this one is in the list until it next sends something (see `seenBy`),
+   * and one that is known only by a stamp it wrote is in it until it has been heard from. A stamp
+   * that a newer write has replaced is not counted, since no device could be missing it.
+   */
+  behind(): NodeId[] {
+    const mine = frontierOf(this.state);
+    return this.devices().filter((device) => !dominates(this.seenBy(device), mine));
   }
 
   /**
