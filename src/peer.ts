@@ -3,7 +3,6 @@ import { itemCount, withoutKnown } from "./bundles";
 import {
   addItem,
   emptyChecklist,
-  latestStamp,
   listItems,
   removeItem,
   restoreItem,
@@ -15,7 +14,7 @@ import {
 } from "./checklist";
 import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
-import { emptyFrontier, frontierOf, mergeFrontiers, type Frontier } from "./frontier";
+import { emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
 import type { NodeId } from "./network";
 import { bucketRuns, splitState } from "./pieces";
 
@@ -105,6 +104,13 @@ export interface PeerOptions {
    * items or values would share one identity.
    */
   readonly state?: ChecklistState;
+  /**
+   * The frontier that was saved with `state`: the newest stamp the device held from each device
+   * before it stopped, which can be further on than the checklist shows. The device's clock is
+   * moved past the newest stamp in it, like the checklist's. A frontier that is behind the
+   * checklist is not trusted: the device starts from the join of the two.
+   */
+  readonly frontier?: Frontier;
   /**
    * Called with the new checklist, and the device's new frontier, just before they replace the
    * current ones, for every local edit and for every received state that changes the checklist.
@@ -206,12 +212,10 @@ export class Peer {
     if (!Number.isSafeInteger(this.pieceSize) || this.pieceSize < 1) {
       throw new RangeError(`pieceSize must be a whole number, 1 or more, got ${this.pieceSize}`);
     }
-    if (options.state) {
-      this.state = options.state;
-      this.frontier = frontierOf(options.state);
-      const newest = latestStamp(options.state);
-      if (newest) clock.adopt(newest);
-    }
+    if (options.state) this.state = options.state;
+    this.frontier = mergeFrontiers(options.frontier ?? emptyFrontier(), frontierOf(this.state));
+    const newest = newestStamp(this.frontier);
+    if (newest) clock.adopt(newest);
   }
 
   /** The items this device currently shows, oldest first. */
