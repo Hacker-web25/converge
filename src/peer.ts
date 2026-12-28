@@ -282,7 +282,9 @@ export class Peer {
    * other device holds now, and it is never ahead of it.
    *
    * It is learned from messages that are sent anyway. A `state` or a `slice` from a device
-   * holds every stamp in it, so the sender holds every stamp in it. Nothing is asked for and
+   * holds every stamp in it, so the sender holds every stamp in it. A `hello` or a `summary`
+   * whose fingerprint is the same as this device's own checklist's shows that the sender holds
+   * the same checklist, so every stamp in it. Nothing is asked for and
    * nothing is acknowledged, so a device that has caught up with this one is only known to have
    * when it next sends something.
    */
@@ -336,8 +338,12 @@ export class Peer {
   }
 
   private onHello(from: NodeId, digest: string): void {
-    // Same fingerprint means same checklist, so there is nothing to send.
-    if (digest === this.digest()) return;
+    // Same fingerprint means same checklist, so there is nothing to send. It also means the
+    // sender holds every stamp this device's checklist does, which is worth knowing.
+    if (digest === this.digest()) {
+      this.learn(from, frontierOf(this.state));
+      return;
+    }
     const items = itemCount(this.state);
     if (items <= this.wholeStateUpTo) {
       this.send(from, { kind: "state", state: this.state, reply: true });
@@ -374,7 +380,10 @@ export class Peer {
     const differing = differingBuckets(bucketDigests(this.state, count), digests);
     if (differing.length === 0) {
       // The same checklist as the sender's: a summary that was overtaken, or sent twice.
-      if (digest === this.digest()) return;
+      if (digest === this.digest()) {
+        this.learn(from, frontierOf(this.state));
+        return;
+      }
       // Every group is the same, yet the checklists are not. The groups cover everything in a
       // checklist that has items, so this is not a difference a slice can carry: it is a clash
       // of fingerprints, or something in the checklist that no item owns. Whatever it is, the
