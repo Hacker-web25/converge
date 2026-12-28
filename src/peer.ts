@@ -156,6 +156,13 @@ export interface PeerOptions {
    * Default 250.
    */
   readonly pieceSize?: number;
+  /**
+   * How many other devices this device keeps a view of (see `Peer.seenBy`). A device that
+   * has been written to by this many names is not given a view of a new one, unless it has
+   * already written something this device holds, so that a stranger that makes up names
+   * cannot make this device keep an unbounded amount. Default `MAX_VIEWS`.
+   */
+  readonly maxViews?: number;
 }
 
 /**
@@ -163,13 +170,16 @@ export interface PeerOptions {
  * and what it does on a change, which whoever makes the peer looks after. A cluster or a
  * device takes these and hands them to every peer it makes.
  */
-export type PeerSettings = Omit<PeerOptions, "state" | "onChange">;
+export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange">;
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
 
 /** The default for `PeerOptions.pieceSize`. */
 export const PIECE_SIZE = 250;
+
+/** The default for `PeerOptions.maxViews`. */
+export const MAX_VIEWS = 100;
 
 /**
  * One device in the system: its copy of the checklist and its clock.
@@ -189,6 +199,8 @@ export class Peer {
    */
   frontier: Frontier = emptyFrontier();
 
+  private readonly views = new Map<NodeId, Frontier>();
+  private readonly maxViews: number;
   private readonly onChange: ((state: ChecklistState, frontier: Frontier) => void) | undefined;
   private readonly onRefuse: ((refusal: Refusal) => void) | undefined;
   private readonly onRefusedBy: ((refused: RefusedBy) => void) | undefined;
@@ -211,6 +223,10 @@ export class Peer {
     this.pieceSize = options.pieceSize ?? PIECE_SIZE;
     if (!Number.isSafeInteger(this.pieceSize) || this.pieceSize < 1) {
       throw new RangeError(`pieceSize must be a whole number, 1 or more, got ${this.pieceSize}`);
+    }
+    this.maxViews = options.maxViews ?? MAX_VIEWS;
+    if (!Number.isSafeInteger(this.maxViews) || this.maxViews < 0) {
+      throw new RangeError(`maxViews must be a whole number, 0 or more, got ${this.maxViews}`);
     }
     if (options.state) this.state = options.state;
     this.frontier = mergeFrontiers(options.frontier ?? emptyFrontier(), frontierOf(this.state));
@@ -256,6 +272,35 @@ export class Peer {
 
   restore(id: string): void {
     this.commit(restoreItem(this.state, this.clock, id));
+  }
+
+  /**
+   * What this device knows another device holds: a frontier that the other device's own is at
+   * least as far on as, for every device in it. It only ever grows, and it is empty for a device
+   * that has never sent anything this device could learn from. It is a lower bound, never a
+   * guess: it says what the other device has been seen to hold, so it can be behind what the
+   * other device holds now, and it is never ahead of it.
+   *
+   * It is learned from messages that are sent anyway. A `state` or a `slice` from a device
+   * holds every stamp in it, so the sender holds every stamp in it. Nothing is asked for and
+   * nothing is acknowledged, so a device that has caught up with this one is only known to have
+   * when it next sends something.
+   */
+  seenBy(device: NodeId): Frontier {
+    return this.views.get(device) ?? emptyFrontier();
+  }
+
+  /**
+   * Take in what a message shows a device holds. The device is not this one: a message with
+   * this device's own name was sent by another device that shares it, and its stamps say
+   * nothing about what this one holds.
+   */
+  private learn(from: NodeId, held: Frontier): void {
+    if (from === this.id) return;
+    const before = this.views.get(from);
+    if (before === undefined && this.views.size >= this.maxViews && !this.frontier.has(from)) return;
+    const after = before === undefined ? held : mergeFrontiers(before, held);
+    if (after !== before) this.views.set(from, after);
   }
 
   /** A short fingerprint of this device's whole checklist. */
@@ -307,6 +352,8 @@ export class Peer {
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm.
     const merged = this.merge(from, message.state);
+    // The sender holds what it sent, whether or not this device took it in.
+    this.learn(from, frontierOf(message.state));
     // A checklist that was refused for its clock changed nothing here, but the sender still asked
     // for what this device holds that it lacks, and that is safe to give: these stamps are not
     // the ones that are too far ahead. Without it, a device whose clock is off would hear of
@@ -346,6 +393,7 @@ export class Peer {
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
     const merged = this.merge(from, state);
+    this.learn(from, frontierOf(state));
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent. A
