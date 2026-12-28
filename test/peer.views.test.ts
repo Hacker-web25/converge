@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { itemsInBuckets } from "../src/buckets";
 import { HybridClock } from "../src/clock";
-import { dominates, frontierOf, sameFrontier } from "../src/frontier";
+import { dominates, frontierOf, sameFrontier, type Frontier } from "../src/frontier";
 import { MAX_VIEWS, Peer, type SyncMessage } from "../src/peer";
 import type { ChecklistState } from "../src/checklist";
 
@@ -155,5 +155,57 @@ describe("how many views a Peer keeps", () => {
 
   it("defaults to a hundred", () => {
     expect(MAX_VIEWS).toBe(100);
+  });
+});
+
+describe("telling whoever is watching that a view grew", () => {
+  function watched() {
+    const heard: Array<[string, number]> = [];
+    const phone = peerAt("phone", 1_000, { onView: (device, view) => heard.push([device, view.size]) });
+    return { phone, heard };
+  }
+
+  it("is called with the device and its view when a view is first made", () => {
+    const { phone, heard } = watched();
+    const laptop = peerAt("laptop", 2_000);
+    laptop.add("eggs");
+    phone.receive("laptop", state(laptop.state));
+    expect(heard).toEqual([["laptop", 1]]);
+  });
+
+  it("is called when a view that exists grows, and not when a message shows nothing new", () => {
+    const { phone, heard } = watched();
+    const laptop = peerAt("laptop", 2_000);
+    laptop.add("eggs");
+    phone.receive("laptop", state(laptop.state));
+    phone.receive("laptop", state(laptop.state));
+    expect(heard.length).toBe(1);
+    laptop.add("tea");
+    phone.receive("laptop", state(laptop.state));
+    expect(heard.length).toBe(2);
+  });
+
+  it("is called for a device that is first heard of with a checklist that holds nothing", () => {
+    const { phone, heard } = watched();
+    phone.receive("laptop", state(peerAt("laptop", 2_000).state));
+    expect(heard).toEqual([["laptop", 0]]);
+  });
+
+  it("is not called for a device it keeps no view of", () => {
+    const heard: string[] = [];
+    const phone = peerAt("phone", 1_000, { maxViews: 0, onView: (device) => heard.push(device) });
+    const origin = peerAt("origin", 2_000);
+    origin.add("eggs");
+    phone.receive("stranger", state(origin.state));
+    expect(heard).toEqual([]);
+  });
+
+  it("is called with the view it then holds", () => {
+    const seen: Frontier[] = [];
+    const phone = peerAt("phone", 1_000, { onView: (_device, view) => seen.push(view) });
+    const laptop = peerAt("laptop", 2_000);
+    laptop.add("eggs");
+    phone.receive("laptop", state(laptop.state));
+    expect(seen[0]).toBe(phone.seenBy("laptop"));
   });
 });

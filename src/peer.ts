@@ -164,6 +164,13 @@ export interface PeerOptions {
    * cannot make this device keep an unbounded amount. Default `MAX_VIEWS`.
    */
   readonly maxViews?: number;
+  /**
+   * Called when what this device knows of another device grows (see `Peer.seenBy`), with the
+   * device and its new view. It is not called when a message shows nothing new, which is most
+   * of them once the devices are in step. It cannot refuse anything: an error from it reaches
+   * whoever delivered the message.
+   */
+  readonly onView?: (device: NodeId, view: Frontier) => void;
 }
 
 /**
@@ -202,6 +209,7 @@ export class Peer {
 
   private readonly views = new Map<NodeId, Frontier>();
   private readonly maxViews: number;
+  private readonly onView: ((device: NodeId, view: Frontier) => void) | undefined;
   private readonly onChange: ((state: ChecklistState, frontier: Frontier) => void) | undefined;
   private readonly onRefuse: ((refusal: Refusal) => void) | undefined;
   private readonly onRefusedBy: ((refused: RefusedBy) => void) | undefined;
@@ -225,6 +233,7 @@ export class Peer {
     if (!Number.isSafeInteger(this.pieceSize) || this.pieceSize < 1) {
       throw new RangeError(`pieceSize must be a whole number, 1 or more, got ${this.pieceSize}`);
     }
+    this.onView = options.onView;
     this.maxViews = options.maxViews ?? MAX_VIEWS;
     if (!Number.isSafeInteger(this.maxViews) || this.maxViews < 0) {
       throw new RangeError(`maxViews must be a whole number, 0 or more, got ${this.maxViews}`);
@@ -326,7 +335,9 @@ export class Peer {
     const before = this.views.get(from);
     if (before === undefined && this.views.size >= this.maxViews && !this.frontier.has(from)) return;
     const after = before === undefined ? held : mergeFrontiers(before, held);
-    if (after !== before) this.views.set(from, after);
+    if (after === before) return;
+    this.views.set(from, after);
+    this.onView?.(from, after);
   }
 
   /** A short fingerprint of this device's whole checklist. */
