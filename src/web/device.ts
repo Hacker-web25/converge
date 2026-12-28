@@ -1,7 +1,7 @@
 import { mergeChecklists, type ChecklistItem, type ChecklistState } from "../checklist";
 import { HybridClock, type WallClock } from "../clock";
 import { digestOf } from "../digest";
-import { frontierOf, mergeFrontiers, type Frontier } from "../frontier";
+import { frontierOf, mergeFrontiers, sameFrontier, type Frontier } from "../frontier";
 import { Peer, type PeerSettings, type SyncMessage } from "../peer";
 import { loadChecklist, saveChecklist, type LoadResult } from "../persist";
 import { deviceCopies } from "./keys";
@@ -45,6 +45,13 @@ export interface DeviceOptions {
    * name keeps what the old one had. If it cannot be saved, the constructor throws a `SaveFailure`.
    */
   readonly initial?: ChecklistState;
+  /**
+   * The frontier that goes with `initial`: what the device `initial` came from had seen. It is
+   * joined with the frontier that was saved and with the one `initial` and the saved list give,
+   * and saved with them, so that a device that takes over another's list also takes over the
+   * newest stamp that one held from each device, which the list alone may no longer show.
+   */
+  readonly initialFrontier?: Frontier;
   /**
    * How the device syncs with the others: when it sends a whole list and how many items it
    * puts in a message (see `PeerOptions`). The defaults suit a list of any length that fits
@@ -160,15 +167,19 @@ export class Device {
     this.copies = deviceCopies(options.storage, options.namespace ?? "converge", options.id);
     this.loaded = loadChecklist(this.copies);
     const start = options.initial ? mergeChecklists(this.loaded.state, options.initial) : this.loaded.state;
+    const frontier = mergeFrontiers(
+      mergeFrontiers(this.loaded.frontier, options.initialFrontier ?? this.loaded.frontier),
+      frontierOf(start),
+    );
     // Saved first, like every other change: a device never shows what it could not keep.
-    if (digestOf(start) !== digestOf(this.loaded.state)) {
-      this.save(start, mergeFrontiers(this.loaded.frontier, frontierOf(start)));
+    if (digestOf(start) !== digestOf(this.loaded.state) || !sameFrontier(frontier, this.loaded.frontier)) {
+      this.save(start, frontier);
     }
     const clock = new HybridClock(options.id, options.now, { maxDrift: options.maxDrift ?? DEFAULT_MAX_DRIFT });
     this.peer = new Peer(options.id, clock, (to, message) => this.send(to, message), {
       ...options.peer,
       state: start,
-      frontier: this.loaded.frontier,
+      frontier,
       onChange: (state, frontier) => this.save(state, frontier),
       onRefuse: (refusal) => {
         this.refusedInThisMessage = true;
