@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import * as converge from "../src/index";
+
+describe("what the package exports for frontiers and the saved format", () => {
+  it("has the functions that make and compare frontiers", () => {
+    for (const name of ["emptyFrontier", "frontierOf", "observe", "mergeFrontiers", "covers", "dominates", "sameFrontier", "newestStamp"]) {
+      expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
+    }
+  });
+
+  it("has the writer of the saved format, and both version numbers", () => {
+    expect(typeof converge.encodeSaved).toBe("function");
+    expect(converge.VERSION).toBe(1);
+    expect(converge.SAVED_VERSION).toBe(2);
+  });
+
+  it("has the default limit on views", () => {
+    expect(converge.MAX_VIEWS).toBe(100);
+  });
+
+  it("writes a document that its own reader gives back with the frontier", () => {
+    const clock = new converge.HybridClock("phone", () => 1_000);
+    const { state } = converge.addItem(converge.emptyChecklist(), clock, "milk");
+    const frontier = converge.frontierOf(state);
+    const read = converge.decodeChecklist(converge.encodeSaved(state, frontier));
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.version).toBe(2);
+    expect(converge.sameFrontier(read.frontier, frontier)).toBe(true);
+    expect(converge.digestOf(read.state)).toBe(converge.digestOf(state));
+  });
+});

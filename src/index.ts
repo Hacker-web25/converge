@@ -18,8 +18,19 @@ export {
 export { Cluster, type ClusterOptions, type ClusterRefusal, type ClusterRefusedBy } from "./cluster";
 export { ClockDriftError, HybridClock, type ClockOptions, type WallClock } from "./clock";
 export { describeDuration } from "./duration";
-export { decodeChecklist, encodeChecklist, type DecodeResult } from "./codec";
+export { decodeChecklist, encodeChecklist, encodeSaved, SAVED_VERSION, VERSION, type DecodeResult } from "./codec";
 export { canonicalForm, digestOf } from "./digest";
+export {
+  covers,
+  dominates,
+  emptyFrontier,
+  frontierOf,
+  mergeFrontiers,
+  newestStamp,
+  observe,
+  sameFrontier,
+  type Frontier,
+} from "./frontier";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 export {
@@ -29,7 +40,7 @@ export {
   type NetworkStats,
   type NodeId,
 } from "./network";
-export { Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SendFn, type SyncMessage } from "./peer";
+export { MAX_VIEWS, Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SendFn, type SyncMessage } from "./peer";
 export {
   loadChecklist,
   saveChecklist,
