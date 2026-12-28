@@ -1,4 +1,5 @@
 import type { ChecklistState } from "../checklist";
+import type { Frontier } from "../frontier";
 import { openTabNames, type Claim, type LockManagerLike } from "./claims";
 import { chooseName } from "./choose";
 import { Device, SaveFailure, type ClockTrouble } from "./device";
@@ -82,11 +83,12 @@ const done = (id: string): EditResult => ({ ok: true, id });
 interface Found {
   readonly claims: Claim[];
   readonly state: ChecklistState | undefined;
+  readonly frontier: Frontier | undefined;
   readonly adopted: readonly string[];
   readonly unreadable: readonly string[];
 }
 
-const NOTHING_FOUND: Found = { claims: [], state: undefined, adopted: [], unreadable: [] };
+const NOTHING_FOUND: Found = { claims: [], state: undefined, frontier: undefined, adopted: [], unreadable: [] };
 
 /**
  * One browser tab, as one device of the shared checklist. It picks a name that no other open
@@ -109,7 +111,7 @@ export class TabSession {
     const found = await TabSession.collect(deps, chosen.name);
     let tab: TabSession | undefined;
     try {
-      const { device, remembers } = TabSession.openDevice(deps, chosen.name, found.state, () => tab?.nameClashed());
+      const { device, remembers } = TabSession.openDevice(deps, chosen.name, found.state, found.frontier, () => tab?.nameClashed());
       // Only once the tab's own copies hold what was found is it safe to delete the copies it came from,
       // and only if those are real copies: a tab running on memory has saved nothing.
       if (remembers) {
@@ -138,12 +140,18 @@ export class TabSession {
     let claims: Claim[] = [];
     try {
       claims = await claimOrphans(deps.storage, TAB_NAMESPACE, deps.locks, own);
-      const { state, adopted, unreadable } = adoptCopies(
+      const { state, frontier, adopted, unreadable } = adoptCopies(
         deps.storage,
         TAB_NAMESPACE,
         claims.map((claim) => claim.name),
       );
-      return { claims, state: adopted.length > 0 ? state : undefined, adopted, unreadable };
+      return {
+        claims,
+        state: adopted.length > 0 ? state : undefined,
+        frontier: adopted.length > 0 ? frontier : undefined,
+        adopted,
+        unreadable,
+      };
     } catch {
       for (const claim of claims) claim.release();
       return NOTHING_FOUND;
@@ -155,6 +163,7 @@ export class TabSession {
     deps: TabDeps,
     name: string,
     initial: ChecklistState | undefined,
+    initialFrontier: Frontier | undefined,
     onClash: () => void,
   ): { device: Device; remembers: boolean } {
     const make = (storage: ListableStorage): Device => {
@@ -169,6 +178,7 @@ export class TabSession {
           ...(deps.now ? { now: deps.now } : {}),
           ...(deps.maxDrift === undefined ? {} : { maxDrift: deps.maxDrift }),
           ...(initial ? { initial } : {}),
+          ...(initialFrontier ? { initialFrontier } : {}),
         });
       } catch (error) {
         link.close();
@@ -394,7 +404,7 @@ export class TabSession {
       // Read the list as it is now and switch in the same step, so that no edit falls between the two.
       // The new device saves the list under its new name before it takes over; the old copies stay
       // where they are, for the next tab to take over, as nobody else's list is lost by leaving them.
-      opened = TabSession.openDevice(this.deps, chosen.name, old.state, () => this.nameClashed());
+      opened = TabSession.openDevice(this.deps, chosen.name, old.state, old.frontier, () => this.nameClashed());
     } catch (error) {
       chosen.claim?.release();
       this.fail(`could not take a new name: ${error instanceof Error ? error.message : String(error)}`);

@@ -1,4 +1,5 @@
 import { emptyChecklist, mergeChecklists, type ChecklistState } from "../checklist";
+import { emptyFrontier, mergeFrontiers, type Frontier } from "../frontier";
 import { loadChecklist } from "../persist";
 import { claimName, type Claim, type LockManagerLike } from "./claims";
 import { deviceCopies, storedDevices } from "./keys";
@@ -41,6 +42,8 @@ export async function claimOrphans(
 export interface Adoption {
   /** Everything the readable lists held, merged into one. */
   readonly state: ChecklistState;
+  /** The newest stamp those tabs held from each device, joined. It can be ahead of what `state` shows. */
+  readonly frontier: Frontier;
   /** The tabs whose lists were read and are in `state`. Once `state` is saved, their copies are no longer needed. */
   readonly adopted: readonly string[];
   /** The tabs that have something saved which could not be read at all. Their copies are not touched. */
@@ -48,7 +51,7 @@ export interface Adoption {
 }
 
 /**
- * Read the saved lists of these tabs and merge them. Merging cannot lose an edit, and it
+ * Read the saved lists of these tabs and merge them, and join what they had seen. Merging cannot lose an edit, and it
  * does not matter in what order the lists are merged or how often. A list with one damaged
  * copy is still read from its good copy. A list with no readable copy is reported and not
  * counted as adopted, so that whoever uses the result does not throw away something that
@@ -56,6 +59,7 @@ export interface Adoption {
  */
 export function adoptCopies(storage: StorageLike, namespace: string, names: readonly string[]): Adoption {
   let state = emptyChecklist();
+  let frontier = emptyFrontier();
   const adopted: string[] = [];
   const unreadable: string[] = [];
   for (const name of names) {
@@ -65,7 +69,8 @@ export function adoptCopies(storage: StorageLike, namespace: string, names: read
       continue;
     }
     state = mergeChecklists(state, loaded.state);
+    frontier = mergeFrontiers(frontier, loaded.frontier);
     adopted.push(name);
   }
-  return { state, adopted, unreadable };
+  return { state, frontier, adopted, unreadable };
 }
