@@ -4,7 +4,7 @@ import { canonicalFrontier, covers, dominates, frontierOf, type Frontier } from 
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
-import { parseTag, tagOf, type OrSetState } from "./orset";
+import { isTag, tagOf, type OrSetState } from "./orset";
 
 /** Names the kind of document, so a file of something else is not mistaken for a checklist. */
 export const FORMAT = "converge-checklist";
@@ -186,10 +186,7 @@ function expectPair(value: unknown, path: string): [unknown, unknown] {
  */
 function expectTag(value: unknown, path: string): string {
   const tag = expectString(value, path);
-  const stamp = parseTag(tag);
-  if (!stamp || !Number.isSafeInteger(stamp.wall) || !Number.isSafeInteger(stamp.counter) || tagOf(stamp) !== tag) {
-    return fail(path, "is not a tag as this program writes them");
-  }
+  if (!isTag(tag)) return fail(path, "is not a tag as this program writes them");
   return tag;
 }
 

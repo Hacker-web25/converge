@@ -27,6 +27,18 @@ export function parseTag(tag: Tag): Hlc | undefined {
 }
 
 /**
+ * True when the text is a tag exactly as `tagOf` writes it: reading it back with `parseTag` and
+ * writing it again gives the same text. That rules out leading zeros, numbers too big to hold exactly
+ * and anything else that is only almost a tag.
+ */
+export function isTag(text: string): boolean {
+  const stamp = parseTag(text);
+  return (
+    stamp !== undefined && Number.isSafeInteger(stamp.wall) && Number.isSafeInteger(stamp.counter) && tagOf(stamp) === text
+  );
+}
+
+/**
  * An observed-remove set of string elements (checklist item ids).
  *
  * Instead of storing "x is in the set", it stores every add as its own tagged

@@ -40,7 +40,19 @@ export {
   type NetworkStats,
   type NodeId,
 } from "./network";
-export { MAX_VIEWS, Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SendFn, type SyncMessage } from "./peer";
+export {
+  MAX_CLEARED,
+  MAX_NOTICE_TAGS,
+  MAX_VIEWS,
+  Peer,
+  type PeerOptions,
+  type PeerSettings,
+  type Refusal,
+  type RefusedBy,
+  type SendFn,
+  type SyncMessage,
+} from "./peer";
+export { clearTombstones } from "./tombstones";
 export {
   loadChecklist,
   saveChecklist,
@@ -54,6 +66,7 @@ export {
   elements,
   emptyOrSet,
   hasElement,
+  isTag,
   mergeOrSets,
   parseTag,
   removeFromSet,

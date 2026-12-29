@@ -48,10 +48,15 @@ import { clearTombstones, dropTags } from "./tombstones";
  *   in it was `aheadBy` milliseconds ahead of the receiver's wall clock, and the receiver
  *   allows `limit`. Either clock may be the wrong one; the message only says how far apart
  *   they are. It asks for nothing and is never answered.
+ * - `cleared` tells a device that sent a removal that the sender held it and has forgotten it (see
+ *   `Peer.clear`), naming the tags. The receiver learns from it that the sender held the removal,
+ *   which a device that has not forgotten the removal yet needs to know, since the sender no longer
+ *   holds anything that would show it. It asks for nothing and is never answered.
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
   | { readonly kind: "refused"; readonly aheadBy: number; readonly limit: number }
+  | { readonly kind: "cleared"; readonly tags: readonly string[] }
   | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
   | {
       readonly kind: "summary";
@@ -201,6 +206,9 @@ export const MAX_VIEWS = 100;
 
 /** The default for `PeerOptions.maxCleared`. */
 export const MAX_CLEARED = 10_000;
+
+/** The most tags one `cleared` message names. The wire format refuses a longer one. */
+export const MAX_NOTICE_TAGS = 1_000;
 
 /**
  * One device in the system: its copy of the checklist and its clock.
@@ -445,8 +453,13 @@ export class Peer {
    * What a device sent, without the adds this device has forgotten the removals of, and without those
    * removals. Merging the rest is all that is done with a message, so what it leaves out does not come
    * back. A message that holds none of them is returned as it is.
+   *
+   * The sender is told which removals were left out. It still holds them, and it can only forget them
+   * when it knows that every device on its roster held them, which a device that has forgotten them no
+   * longer shows by anything it sends. An add that came without its removal is left out without a word:
+   * its sender holds nothing this device could confirm.
    */
-  private withoutCleared(received: ChecklistState): ChecklistState {
+  private withoutCleared(from: NodeId, received: ChecklistState): ChecklistState {
     if (this.cleared.size === 0) return received;
     const found = new Set<Tag>();
     if (received.items.adds.size <= this.cleared.size) {
@@ -456,6 +469,14 @@ export class Peer {
     } else {
       for (const tag of this.cleared) {
         if (received.items.adds.has(tag)) found.add(tag);
+      }
+    }
+    if (found.size === 0) return received;
+    if (from !== this.id) {
+      const forgotten = [...found].filter((tag) => received.items.removed.has(tag)).sort(byCode);
+      const size = Math.min(this.pieceSize, MAX_NOTICE_TAGS);
+      for (let at = 0; at < forgotten.length; at += size) {
+        this.send(from, { kind: "cleared", tags: forgotten.slice(at, at + size) });
       }
     }
     return dropTags(received, found);
@@ -515,6 +536,10 @@ export class Peer {
         // It asks for nothing, and is not answered, so two devices that refuse each other do not go on forever.
         this.onRefusedBy?.({ by: from, aheadBy: message.aheadBy, limit: message.limit });
         return;
+      case "cleared":
+        // Nothing to answer: the sender is only saying that it held these, and it is not waiting for anything.
+        this.learnRemovals(from, new Set(message.tags));
+        return;
     }
   }
 
@@ -539,7 +564,7 @@ export class Peer {
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm. What this device has forgotten stays out.
-    const heard = this.withoutCleared(message.state);
+    const heard = this.withoutCleared(from, message.state);
     const merged = this.merge(from, heard);
     // The sender holds what it sent, whether or not this device took it in.
     this.learn(from, frontierOf(message.state));
@@ -586,7 +611,7 @@ export class Peer {
   }
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
-    const heard = this.withoutCleared(state);
+    const heard = this.withoutCleared(from, state);
     const merged = this.merge(from, heard);
     this.learn(from, frontierOf(state));
     this.learnRemovals(from, state.items.removed);

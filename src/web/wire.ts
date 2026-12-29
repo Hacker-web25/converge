@@ -1,6 +1,8 @@
 import { FINGERPRINT_LENGTH, MAX_BUCKETS } from "../buckets";
 import { decodeChecklist, encodeChecklist } from "../codec";
-import type { SyncMessage } from "../peer";
+import { byCode } from "../order";
+import { isTag } from "../orset";
+import { MAX_NOTICE_TAGS, type SyncMessage } from "../peer";
 
 /** Names the kind of text, so something else is not mistaken for a sync message. */
 export const WIRE_FORMAT = "converge-sync";
@@ -63,11 +65,18 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "refused", "aheadBy": milliseconds, "limit": milliseconds }
  *
+ * and, to say that a device held removals and has forgotten them, with the tags in order:
+ *
+ *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
+ *     "kind": "cleared", "tags": [tag, ...] }
+ *
  * where `state` is the checklist as `encodeChecklist` writes it, so it is read
  * back, and checked, by the same code that reads a saved copy. A page from before
  * `summary` and `slice` existed refuses them as an unknown kind, and goes on
  * answering greetings with whole checklists; a page from before `refused` existed
- * does the same with that one, and the device that sent it is simply not told.
+ * does the same with that one, and the device that sent it is simply not told. A page from
+ * before `cleared` existed does nothing with it either, and a device that is sent removals
+ * by such a page never hears that they were forgotten, so it goes on holding them.
  */
 export function encodeMessage(envelope: Envelope): string {
   const { from, to, message } = envelope;
@@ -95,6 +104,8 @@ export function encodeMessage(envelope: Envelope): string {
       });
     case "refused":
       return JSON.stringify({ ...head, kind: "refused", aheadBy: message.aheadBy, limit: message.limit });
+    case "cleared":
+      return JSON.stringify({ ...head, kind: "cleared", tags: message.tags });
   }
 }
 
@@ -112,6 +123,7 @@ const STATE_KEYS = ["format", "version", "from", "to", "kind", "reply", "state"]
 const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "digest", "count", "digests"];
 const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets", "state"];
 const REFUSED_KEYS = ["format", "version", "from", "to", "kind", "aheadBy", "limit"];
+const CLEARED_KEYS = ["format", "version", "from", "to", "kind", "tags"];
 
 const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   hello: HELLO_KEYS,
@@ -119,6 +131,7 @@ const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   summary: SUMMARY_KEYS,
   slice: SLICE_KEYS,
   refused: REFUSED_KEYS,
+  cleared: CLEARED_KEYS,
 };
 
 /** The first key that is missing or extra, as a reason, or undefined when the keys are exactly these. */
@@ -179,6 +192,7 @@ export function decodeMessage(text: string): DecodedMessage {
     return { ok: true, envelope: { from, to, message: { kind: "hello", digest: data.digest } } };
   }
   if (kind === "refused") return decodeRefused(data, from, to);
+  if (kind === "cleared") return decodeCleared(data, from, to);
   if (kind === "summary" || kind === "slice") return decodeGroups(kind, data, from, to);
   if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
   if (typeof data.state !== "string") return { ok: false, error: "state must be text" };
@@ -198,6 +212,22 @@ function decodeRefused(data: Record<string, unknown>, from: string, to: string):
   if (!isMilliseconds(data.limit)) return { ok: false, error: "limit must be a length of time in milliseconds" };
   if (data.aheadBy <= data.limit) return { ok: false, error: "aheadBy must be more than limit" };
   return { ok: true, envelope: { from, to, message: { kind: "refused", aheadBy: data.aheadBy, limit: data.limit } } };
+}
+
+/** Read what is particular to a `cleared` message: a list of tags, each as this program writes them, in order and none twice. */
+function decodeCleared(data: Record<string, unknown>, from: string, to: string): DecodedMessage {
+  const tags = data.tags;
+  if (!Array.isArray(tags) || tags.length === 0) return { ok: false, error: "tags must be a list of at least one tag" };
+  if (tags.length > MAX_NOTICE_TAGS) return { ok: false, error: `tags must name no more than ${MAX_NOTICE_TAGS}` };
+  let last: string | undefined;
+  for (const tag of tags) {
+    if (typeof tag !== "string" || !isTag(tag)) return { ok: false, error: "tags must be tags as this program writes them" };
+    if (last !== undefined && byCode(last, tag) >= 0) {
+      return { ok: false, error: "tags must be in order, each after the one before" };
+    }
+    last = tag;
+  }
+  return { ok: true, envelope: { from, to, message: { kind: "cleared", tags: tags as string[] } } };
 }
 
 /** The number of groups in a summary or a slice: a whole number from 1 up to the most. */

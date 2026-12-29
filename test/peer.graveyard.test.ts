@@ -99,8 +99,9 @@ describe("a Peer that has forgotten a removal", () => {
     phone.clear(["laptop"]);
     sent.length = 0;
     phone.receive("laptop", { kind: "state", state: laptop.state, reply: true });
-    // The laptop holds the item exactly as the phone does, apart from what the phone forgot: nothing to send back.
-    expect(sent).toEqual([]);
+    // The laptop holds the item exactly as the phone does, apart from what the phone forgot: no state to send
+    // back, only the notice that the phone forgot that removal.
+    expect(sent).toEqual([{ to: "laptop", message: { kind: "cleared", tags: [...laptop.state.items.removed] } }]);
   });
 
   it("is a bound that is kept: the oldest tag it forgot is the first to be taken back", () => {

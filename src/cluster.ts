@@ -55,7 +55,7 @@ export class Cluster {
    * few bytes; a `state` carries a whole checklist, so this shows how much sync
    * traffic is real work.
    */
-  readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0, summary: 0, slice: 0, refused: 0 };
+  readonly sentByKind: Record<SyncMessage["kind"], number> = { hello: 0, state: 0, summary: 0, slice: 0, refused: 0, cleared: 0 };
   /** Every time a device refused a checklist for stamps too far ahead of its clock, in order. */
   readonly refusals: ClusterRefusal[] = [];
   /** Every time a device was told that another one refused what it sent, in order. */

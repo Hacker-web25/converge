@@ -18,6 +18,13 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(converge.MAX_VIEWS).toBe(100);
   });
 
+  it("has the function that forgets removals, and the limits on what a device remembers having forgotten", () => {
+    expect(typeof converge.clearTombstones).toBe("function");
+    expect(converge.MAX_CLEARED).toBe(10_000);
+    expect(converge.MAX_NOTICE_TAGS).toBe(1_000);
+    expect(typeof converge.isTag).toBe("function");
+  });
+
   it("writes a document that its own reader gives back with the frontier", () => {
     const clock = new converge.HybridClock("phone", () => 1_000);
     const { state } = converge.addItem(converge.emptyChecklist(), clock, "milk");
