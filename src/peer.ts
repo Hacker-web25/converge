@@ -1,4 +1,4 @@
-import { FINGERPRINT_LENGTH, bucketCount, bucketDigests, differingBuckets, isBucketCount, itemsInBuckets } from "./buckets";
+import { FINGERPRINT_LENGTH, bucketCount, bucketDigests, bucketOf, differingBuckets, isBucketCount, itemsInBuckets } from "./buckets";
 import { itemCount, withoutKnown } from "./bundles";
 import {
   addItem,
@@ -507,6 +507,25 @@ export class Peer {
     if (own) this.removalSources.set(from, held);
   }
 
+  /**
+   * Take in that a device holds every removal this device holds in the groups where its summary
+   * matches. A group's fingerprint covers each item in it exactly as it is, removals included, so
+   * the sender holds the same removals there, and nothing needs to be sent to show it. Without
+   * this, two devices that differ in one group could never learn that they agree on the rest, and
+   * devices that each forgot something different would wait on each other for good.
+   */
+  private learnRemovalsInAgreeingGroups(from: NodeId, count: number, differing: readonly number[]): void {
+    const { removed, adds } = this.state.items;
+    if (removed.size === 0) return;
+    const apart = new Set(differing);
+    const agreed = new Set<Tag>();
+    for (const tag of removed) {
+      const id = adds.get(tag);
+      if (id !== undefined && !apart.has(bucketOf(id, count))) agreed.add(tag);
+    }
+    this.learnRemovals(from, agreed);
+  }
+
   /** A short fingerprint of this device's whole checklist. */
   digest(): string {
     return digestOf(this.state);
@@ -601,6 +620,7 @@ export class Peer {
       this.send(from, { kind: "state", state: this.state, reply: true });
       return;
     }
+    this.learnRemovalsInAgreeingGroups(from, count, differing);
     // The items of the differing groups go in slices of about `pieceSize` items, each naming
     // only the groups it carries. A group is never cut, because the receiver answers a slice
     // with its own items from the groups named, and can only tell which of them the sender
