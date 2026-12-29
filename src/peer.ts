@@ -492,6 +492,8 @@ export class Peer {
     if (from === this.id) return;
     if (own && this.removalSources.get(from) === held) return;
     const mine = this.state.items.removed;
+    // Nothing to learn, and nothing to note: a name that shows nothing is not given a place.
+    if (mine.size === 0) return;
     const [few, many] = held.size <= mine.size ? [held, mine] : [mine, held];
     let known = this.removalViews.get(from);
     for (const tag of few) {

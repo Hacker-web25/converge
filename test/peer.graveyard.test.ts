@@ -55,6 +55,24 @@ describe("a Peer that has forgotten a removal", () => {
     expect(phone.state.items.adds.has(tag)).toBe(false);
   });
 
+  it("leaves out what it forgot from a state that holds many more adds than it forgot", () => {
+    const { phone, laptop, stale, tag } = phoneForgot();
+    for (const text of ["eggs", "bread", "rice"]) laptop.add(text);
+    for (const text of ["tea", "salt"]) stale.add(text);
+    expect(laptop.state.items.adds.size).toBeGreaterThan(3);
+
+    // With the removal, as a device that still holds it sends it
+    phone.receive("laptop", state(laptop.state));
+    expect(phone.state.items.adds.has(tag)).toBe(false);
+    expect(phone.state.items.removed.size).toBe(0);
+    expect(phone.items().map((item) => item.text).sort()).toEqual(["bread", "eggs", "rice"]);
+
+    // and without it, as a device sends it that never heard of it, with milk still on its list
+    phone.receive("stale", state(stale.state));
+    expect(phone.state.items.adds.has(tag)).toBe(false);
+    expect(phone.items().map((item) => item.text).sort()).toEqual(["bread", "eggs", "rice", "salt", "tea"]);
+  });
+
   it("takes in the item's registers from a state that has them, though it leaves the removal out", () => {
     const { phone, laptop, milk } = phoneForgot();
     laptop.setText(milk, "oat milk");

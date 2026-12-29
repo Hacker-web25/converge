@@ -157,3 +157,24 @@ describe("what a Peer does with a fingerprint it has already learned from", () =
     expect(walks).toBeGreaterThan(first);
   });
 });
+
+describe("how much a Peer keeps of what it learned from fingerprints", () => {
+  /** What the peer has noted of the devices whose fingerprint matched its own, which is not part of its interface. */
+  const noted = (peer: Peer): number => (peer as unknown as { removalSources: Map<string, unknown> }).removalSources.size;
+
+  it("keeps nothing for a device that has no removal to show, however many names greet it", () => {
+    const alone = peerAt("alone", 1_000);
+    alone.add("milk");
+    for (let at = 0; at < 200; at++) alone.receive(`stranger-${at}`, { kind: "hello", digest: alone.digest() });
+    expect(noted(alone)).toBe(0);
+  });
+
+  it("keeps a note for no more devices than it keeps views of", () => {
+    const { phone } = milkRemovedOnTheLaptop();
+    const limited = peerAt("limited", 1_000, { maxViews: 3 });
+    limited.state = phone.state;
+    for (let at = 0; at < 200; at++) limited.receive(`stranger-${at}`, { kind: "hello", digest: limited.digest() });
+    expect(noted(limited)).toBe(3);
+    expect(limited.holdersOfRemoval([...limited.state.items.removed][0] as string)).toHaveLength(3);
+  });
+});

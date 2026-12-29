@@ -53,6 +53,18 @@ describe("Cluster.clear", () => {
     expect(texts(c, "a").sort()).toEqual(["eggs", "milk"]);
   });
 
+  it("says how many removals were forgotten, each device's own counted, and none the second time", () => {
+    const c = cluster(IDS, 3);
+    const milk = c.peer("a").add("milk");
+    c.runUntilConverged(5_000);
+    c.peer("b").remove(milk);
+    expect(c.runUntilConverged(5_000)).not.toBeUndefined();
+    // Every pair has now greeted with the same list, so each device knows the others hold the removal.
+    c.run(1_000);
+    expect(c.clear(IDS)).toBe(3);
+    expect(c.clear(IDS)).toBe(0);
+  });
+
   it("stops sending anything but greetings once everything is forgotten", () => {
     const c = cluster(IDS, 2);
     const milk = c.peer("a").add("milk");
