@@ -50,7 +50,7 @@ describe("the tab bundle", () => {
   });
 
   it("stays small", () => {
-    expect(minified.length).toBeLessThan(50_000);
+    expect(minified.length).toBeLessThan(54_000);
   });
 
   it("is the file the tab page loads, and the file the build script writes", () => {

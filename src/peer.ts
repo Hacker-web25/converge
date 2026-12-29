@@ -15,11 +15,12 @@ import {
 import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
 import { dominates, emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
+import { compareHlc } from "./hlc";
 import type { NodeId } from "./network";
 import { byCode } from "./order";
-import type { Tag } from "./orset";
+import { parseTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
-import { clearTombstones } from "./tombstones";
+import { clearTombstones, dropTags } from "./tombstones";
 
 /**
  * What devices say to each other.
@@ -173,6 +174,13 @@ export interface PeerOptions {
    * whoever delivered the message.
    */
   readonly onView?: (device: NodeId, view: Frontier) => void;
+  /**
+   * How many removals this device remembers having forgotten (see `Peer.clear`), so as not to take
+   * them back from a device that still holds them. Past this the oldest are let go of, and one of
+   * those can come back from a device that holds it, as a removal, until it is forgotten again.
+   * 0 remembers none. The memory is not saved. Default `MAX_CLEARED`.
+   */
+  readonly maxCleared?: number;
 }
 
 /**
@@ -190,6 +198,9 @@ export const PIECE_SIZE = 250;
 
 /** The default for `PeerOptions.maxViews`. */
 export const MAX_VIEWS = 100;
+
+/** The default for `PeerOptions.maxCleared`. */
+export const MAX_CLEARED = 10_000;
 
 /**
  * One device in the system: its copy of the checklist and its clock.
@@ -212,6 +223,8 @@ export class Peer {
   private readonly views = new Map<NodeId, Frontier>();
   private readonly removalViews = new Map<NodeId, Set<Tag>>();
   private readonly removalSources = new Map<NodeId, ReadonlySet<Tag>>();
+  private readonly cleared = new Set<Tag>();
+  private readonly maxCleared: number;
   private readonly maxViews: number;
   private readonly onView: ((device: NodeId, view: Frontier) => void) | undefined;
   private readonly onChange: ((state: ChecklistState, frontier: Frontier) => void) | undefined;
@@ -241,6 +254,10 @@ export class Peer {
     this.maxViews = options.maxViews ?? MAX_VIEWS;
     if (!Number.isSafeInteger(this.maxViews) || this.maxViews < 0) {
       throw new RangeError(`maxViews must be a whole number, 0 or more, got ${this.maxViews}`);
+    }
+    this.maxCleared = options.maxCleared ?? MAX_CLEARED;
+    if (!Number.isSafeInteger(this.maxCleared) || this.maxCleared < 0) {
+      throw new RangeError(`maxCleared must be a whole number, 0 or more, got ${this.maxCleared}`);
     }
     if (options.state) this.state = options.state;
     this.frontier = mergeFrontiers(options.frontier ?? emptyFrontier(), frontierOf(this.state));
@@ -391,6 +408,13 @@ export class Peer {
    * The device's frontier keeps every stamp the forgotten tags carried. That is what stops a device that
    * is started again from what it saved from handing out a tag it has used: the checklist alone no
    * longer shows the newest stamp it made.
+   *
+   * It also remembers the tags (see `PeerOptions.maxCleared`). A device that has not forgotten a removal
+   * still sends it, with the add it covers, and without this memory the next merge would put both back.
+   * Whatever arrives with a tag it remembers is left out, whether it comes with the removal or without
+   * it. Without it means a device that never saw the removal and still holds the add alive, which the
+   * roster is there to rule out. If one turns up all the same, its add is turned away here for as long
+   * as the tag is remembered.
    */
   clear(roster: Iterable<NodeId>): number {
     const tags = this.clearable(roster);
@@ -400,7 +424,41 @@ export class Peer {
       for (const tag of tags) held.delete(tag);
     }
     this.removalSources.clear();
+    this.remember(tags);
     return tags.length;
+  }
+
+  /** Remember that these tags were forgotten, oldest first, letting go of the oldest ones past the limit. */
+  private remember(tags: readonly Tag[]): void {
+    const stamp = (tag: Tag) => parseTag(tag) ?? { wall: 0, counter: 0, node: tag };
+    for (const tag of [...tags].sort((a, b) => compareHlc(stamp(a), stamp(b)))) {
+      this.cleared.delete(tag);
+      this.cleared.add(tag);
+    }
+    for (const tag of this.cleared) {
+      if (this.cleared.size <= this.maxCleared) break;
+      this.cleared.delete(tag);
+    }
+  }
+
+  /**
+   * What a device sent, without the adds this device has forgotten the removals of, and without those
+   * removals. Merging the rest is all that is done with a message, so what it leaves out does not come
+   * back. A message that holds none of them is returned as it is.
+   */
+  private withoutCleared(received: ChecklistState): ChecklistState {
+    if (this.cleared.size === 0) return received;
+    const found = new Set<Tag>();
+    if (received.items.adds.size <= this.cleared.size) {
+      for (const tag of received.items.adds.keys()) {
+        if (this.cleared.has(tag)) found.add(tag);
+      }
+    } else {
+      for (const tag of this.cleared) {
+        if (received.items.adds.has(tag)) found.add(tag);
+      }
+    }
+    return dropTags(received, found);
   }
 
   /**
@@ -480,8 +538,9 @@ export class Peer {
 
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
-    // order, so a duplicated or late message does no harm.
-    const merged = this.merge(from, message.state);
+    // order, so a duplicated or late message does no harm. What this device has forgotten stays out.
+    const heard = this.withoutCleared(message.state);
+    const merged = this.merge(from, heard);
     // The sender holds what it sent, whether or not this device took it in.
     this.learn(from, frontierOf(message.state));
     this.learnRemovals(from, message.state.items.removed);
@@ -494,7 +553,7 @@ export class Peer {
     // whole checklist is in hand, so what it lacks is known exactly, and that is all that
     // goes back: the items it has never heard of, and the ones it holds older.
     if (message.reply) {
-      this.sendPieces(from, withoutKnown(held, message.state));
+      this.sendPieces(from, withoutKnown(held, heard));
     }
   }
 
@@ -527,14 +586,15 @@ export class Peer {
   }
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
-    const merged = this.merge(from, state);
+    const heard = this.withoutCleared(state);
+    const merged = this.merge(from, heard);
     this.learn(from, frontierOf(state));
     this.learnRemovals(from, state.items.removed);
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent. A
     // slice that was refused for its clock is answered the same way, from what this device holds.
-    this.sendPieces(from, withoutKnown(itemsInBuckets(merged ?? this.state, count, buckets), state));
+    this.sendPieces(from, withoutKnown(itemsInBuckets(merged ?? this.state, count, buckets), heard));
   }
 
   /**
