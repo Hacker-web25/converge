@@ -7,6 +7,9 @@ import { throughWire } from "./helpers/wire-cluster";
 
 const IDS = ["a", "b", "c"];
 
+/** Two of these tests take four to five seconds on a slow machine, against a default limit of five. */
+const SLOW_TEST_MS = 60_000;
+
 /** Some random edits on each device, so that every device differs from the others. */
 function diverge(cluster: Cluster, random: () => number, edits: number): void {
   for (const id of IDS) {
@@ -39,7 +42,7 @@ describe("long lists on a bad network", () => {
       expect(cluster.runUntilConverged(120_000), `seed ${seed}`).toBeDefined();
       expect(stats.refused).toBe(0);
     }
-  });
+  }, SLOW_TEST_MS);
 
   it("send a small part of what whole lists would cost, when a few items differ", () => {
     let delta = 0;
@@ -57,7 +60,7 @@ describe("long lists on a bad network", () => {
     }
     // about a tenth when measured; the bound leaves room for a different seed or a change in grouping
     expect(delta * 6).toBeLessThan(whole);
-  });
+  }, SLOW_TEST_MS);
 
   it("keep every message short, however long the list", () => {
     const cluster = new Cluster(["a", "b"], mulberry32(99), { peer: { pieceSize: 100 } });
@@ -67,7 +70,7 @@ describe("long lists on a bad network", () => {
     expect(cluster.runUntilConverged(60_000)).toBeDefined();
     expect(stats.refused).toBe(0);
     expect(stats.largest).toBeLessThan(MAX_MESSAGE_LENGTH / 10);
-  });
+  }, SLOW_TEST_MS);
 });
 
 describe("a list too long for one message", () => {
