@@ -178,6 +178,18 @@ export class Cluster {
     }
   }
 
+  /**
+   * Have the devices on `roster` (all of them unless it is given) forget the removals that every device
+   * on the roster is known to hold, each by its own knowledge (see `Peer.clear`). The roster is who
+   * counts: a device that is left off it is not asked and does not clear. Returns how many removals were
+   * forgotten, counting each device's own.
+   */
+  clear(roster: readonly NodeId[] = [...this.byId.keys()]): number {
+    let forgotten = 0;
+    for (const id of roster) forgotten += this.peer(id).clear(roster);
+    return forgotten;
+  }
+
   /** Do all devices hold exactly the same checklist? */
   converged(): boolean {
     const [first, ...rest] = this.peers;
