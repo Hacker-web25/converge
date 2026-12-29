@@ -17,6 +17,7 @@ import { digestOf } from "./digest";
 import { dominates, emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
 import type { NodeId } from "./network";
 import { byCode } from "./order";
+import type { Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
 
 /**
@@ -208,6 +209,8 @@ export class Peer {
   frontier: Frontier = emptyFrontier();
 
   private readonly views = new Map<NodeId, Frontier>();
+  private readonly removalViews = new Map<NodeId, Set<Tag>>();
+  private readonly removalSources = new Map<NodeId, ReadonlySet<Tag>>();
   private readonly maxViews: number;
   private readonly onView: ((device: NodeId, view: Frontier) => void) | undefined;
   private readonly onChange: ((state: ChecklistState, frontier: Frontier) => void) | undefined;
@@ -340,6 +343,52 @@ export class Peer {
     this.onView?.(from, after);
   }
 
+  /**
+   * The other devices that are known to hold the removal of `tag`, by name: this device holds the
+   * removal too, and each of these has been seen to. It is what a device needs to know before it may
+   * forget a removal (see `clear`), and like a view it is a lower bound: a device that holds a removal
+   * and has not said so is not in the list, and one that is in it holds the removal still, or has
+   * forgotten it after every device had it.
+   *
+   * It is learned from the messages that are sent anyway, by the same two kinds of evidence as a
+   * view. A `state` or a `slice` holds the removals in it, so the sender holds them. A `hello` or a
+   * `summary` whose fingerprint is the same as this device's own checklist's shows that the sender
+   * holds the same checklist, so every removal in it. Only removals this device holds are kept, so
+   * what it knows cannot be larger than its own checklist. Like views, this is not saved.
+   */
+  holdersOfRemoval(tag: Tag): NodeId[] {
+    const holders: NodeId[] = [];
+    for (const [device, held] of this.removalViews) {
+      if (held.has(tag)) holders.push(device);
+    }
+    return holders.sort(byCode);
+  }
+
+  /**
+   * Take in that a device holds these removals. Only the ones this device holds itself are kept, so a
+   * sender cannot make it remember more than its own checklist has. `own` says the removals are this
+   * device's own, which a fingerprint that matches shows the sender to hold, so the same answer is
+   * not worked out again for the same checklist.
+   */
+  private learnRemovals(from: NodeId, held: ReadonlySet<Tag>, own = false): void {
+    if (from === this.id) return;
+    if (own && this.removalSources.get(from) === held) return;
+    const mine = this.state.items.removed;
+    const [few, many] = held.size <= mine.size ? [held, mine] : [mine, held];
+    let known = this.removalViews.get(from);
+    for (const tag of few) {
+      if (!many.has(tag)) continue;
+      if (known === undefined) {
+        // A device that has written something this one holds always gets a place; a stranger only while there is room.
+        if (this.removalViews.size >= this.maxViews && !this.frontier.has(from)) return;
+        known = new Set();
+        this.removalViews.set(from, known);
+      }
+      known.add(tag);
+    }
+    if (own) this.removalSources.set(from, held);
+  }
+
   /** A short fingerprint of this device's whole checklist. */
   digest(): string {
     return digestOf(this.state);
@@ -377,6 +426,7 @@ export class Peer {
     // sender holds every stamp this device's checklist does, which is worth knowing.
     if (digest === this.digest()) {
       this.learn(from, frontierOf(this.state));
+      this.learnRemovals(from, this.state.items.removed, true);
       return;
     }
     const items = itemCount(this.state);
@@ -395,6 +445,7 @@ export class Peer {
     const merged = this.merge(from, message.state);
     // The sender holds what it sent, whether or not this device took it in.
     this.learn(from, frontierOf(message.state));
+    this.learnRemovals(from, message.state.items.removed);
     // A checklist that was refused for its clock changed nothing here, but the sender still asked
     // for what this device holds that it lacks, and that is safe to give: these stamps are not
     // the ones that are too far ahead. Without it, a device whose clock is off would hear of
@@ -417,6 +468,7 @@ export class Peer {
       // The same checklist as the sender's: a summary that was overtaken, or sent twice.
       if (digest === this.digest()) {
         this.learn(from, frontierOf(this.state));
+        this.learnRemovals(from, this.state.items.removed, true);
         return;
       }
       // Every group is the same, yet the checklists are not. The groups cover everything in a
@@ -438,6 +490,7 @@ export class Peer {
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
     const merged = this.merge(from, state);
     this.learn(from, frontierOf(state));
+    this.learnRemovals(from, state.items.removed);
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent. A
