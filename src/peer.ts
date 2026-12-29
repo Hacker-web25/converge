@@ -19,6 +19,7 @@ import type { NodeId } from "./network";
 import { byCode } from "./order";
 import type { Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
+import { clearTombstones } from "./tombstones";
 
 /**
  * What devices say to each other.
@@ -362,6 +363,44 @@ export class Peer {
       if (held.has(tag)) holders.push(device);
     }
     return holders.sort(byCode);
+  }
+
+  /**
+   * The removals this device could forget now: each one that every device on `roster` is known to
+   * hold (see `holdersOfRemoval`). This device itself is not asked, and a name given twice counts
+   * once. With nobody else on the roster, every removal is ready.
+   *
+   * The roster is the devices that count, and it is whoever calls this who says who they are. A device
+   * that is left off it is not waited for, so if it holds an add and has not seen its removal, forgetting
+   * the removal lets that add come back to every device the next time it syncs.
+   */
+  clearable(roster: Iterable<NodeId>): Tag[] {
+    const others = [...new Set(roster)].filter((device) => device !== this.id);
+    const ready: Tag[] = [];
+    for (const tag of this.state.items.removed) {
+      if (others.every((device) => this.removalViews.get(device)?.has(tag))) ready.push(tag);
+    }
+    return ready.sort(byCode);
+  }
+
+  /**
+   * Forget the removals `clearable` lists, with the adds they cover, and hand the smaller checklist to
+   * `onChange` like any other change. Returns how many were forgotten. What a person sees does not
+   * change, and nor do the registers of a removed item, so it can still be restored.
+   *
+   * The device's frontier keeps every stamp the forgotten tags carried. That is what stops a device that
+   * is started again from what it saved from handing out a tag it has used: the checklist alone no
+   * longer shows the newest stamp it made.
+   */
+  clear(roster: Iterable<NodeId>): number {
+    const tags = this.clearable(roster);
+    if (tags.length === 0) return 0;
+    this.commit(clearTombstones(this.state, tags));
+    for (const held of this.removalViews.values()) {
+      for (const tag of tags) held.delete(tag);
+    }
+    this.removalSources.clear();
+    return tags.length;
   }
 
   /**
