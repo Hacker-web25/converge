@@ -20,6 +20,7 @@ import type { NodeId } from "./network";
 import { byCode } from "./order";
 import { parseTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
+import { admitDevice, emptyRoster, MAX_MEMBERS, membersOf, rosterDigest, type Roster } from "./roster";
 import { clearTombstones, dropTags } from "./tombstones";
 
 /**
@@ -186,6 +187,25 @@ export interface PeerOptions {
    * 0 remembers none. The memory is not saved. Default `MAX_CLEARED`.
    */
   readonly maxCleared?: number;
+  /**
+   * The roster to start from: the devices that count (see `Peer.roster`). A device that was given one
+   * before it stopped starts from it. Without one the device is not managed, and does what it always did.
+   */
+  readonly roster?: Roster;
+  /**
+   * Say that this device is joining a group of devices that have a roster, and does not have it yet. It
+   * has nothing, and it takes nothing from any device until it holds a roster that names the sender, so the
+   * list it is first given comes from a device that counts. Ignored when `roster` is given. A device
+   * that has a list of its own cannot join: it would bring along whatever was forgotten before it came.
+   */
+  readonly joining?: boolean;
+  /**
+   * Called with the new roster just before it replaces the current one, whether this device admitted
+   * someone or took in a roster from another device. It is where a device saves the roster, and
+   * the same rule holds as for `onChange`: a roster that was not passed to it is never put on a
+   * message. If it throws, the roster does not change and the error reaches the caller.
+   */
+  readonly onRoster?: (roster: Roster) => void;
 }
 
 /**
@@ -193,7 +213,7 @@ export interface PeerOptions {
  * and what it does on a change, which whoever makes the peer looks after. A cluster or a
  * device takes these and hands them to every peer it makes.
  */
-export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange">;
+export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange" | "roster" | "joining" | "onRoster">;
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
@@ -228,6 +248,16 @@ export class Peer {
    */
   frontier: Frontier = emptyFrontier();
 
+  /**
+   * The devices that count: the ones this device waits for before it forgets a removal, and the only ones it
+   * deals with in list data once it has one. It only grows, and it is empty for a device that is not managed.
+   * It is made by `found` and `admit` and merged from other devices (see `Peer.receive`). Replaced, never changed
+   * in place.
+   */
+  roster: Roster = emptyRoster();
+
+  private readonly joining: boolean;
+  private readonly onRoster: ((roster: Roster) => void) | undefined;
   private readonly views = new Map<NodeId, Frontier>();
   private readonly removalViews = new Map<NodeId, Set<Tag>>();
   private readonly removalSources = new Map<NodeId, ReadonlySet<Tag>>();
@@ -268,9 +298,71 @@ export class Peer {
       throw new RangeError(`maxCleared must be a whole number, 0 or more, got ${this.maxCleared}`);
     }
     if (options.state) this.state = options.state;
+    this.onRoster = options.onRoster;
+    if (options.roster) {
+      if (options.roster.size > MAX_MEMBERS) {
+        throw new RangeError(`a roster holds at most ${MAX_MEMBERS} devices, got ${options.roster.size}`);
+      }
+      this.roster = options.roster;
+    }
+    this.joining = (options.joining ?? false) && this.roster.size === 0;
+    if (this.joining && (this.state.items.adds.size > 0 || this.state.fields.size > 0)) {
+      throw new RangeError("a device that is joining starts with no list: it would bring back what the others forgot");
+    }
     this.frontier = mergeFrontiers(options.frontier ?? emptyFrontier(), frontierOf(this.state));
     const newest = newestStamp(this.frontier);
     if (newest) clock.adopt(newest);
+  }
+
+  /** The devices on the roster, in code unit order. Nobody, for a device that is not managed. */
+  members(): NodeId[] {
+    return membersOf(this.roster);
+  }
+
+  /** True when the device is on this device's roster. With no argument, whether this device is on it. */
+  isMember(device: NodeId = this.id): boolean {
+    return this.roster.has(device);
+  }
+
+  /**
+   * The fingerprint of this device's roster, or undefined when it has none. It is what a device puts on a message to
+   * say which devices it counts, and what it compares with the fingerprint on a message it gets.
+   */
+  rosterDigest(): string | undefined {
+    return this.roster.size === 0 ? undefined : rosterDigest(this.roster);
+  }
+
+  /**
+   * Start a roster with this device on it, for a group that has none. It is how the first device of a
+   * group makes the group managed: it holds a roster of one, and others join by being admitted. A
+   * device that already has a roster, or that is joining one, cannot found another.
+   */
+  found(): void {
+    if (this.roster.size > 0) throw new Error(`${this.id} already has a roster`);
+    if (this.joining) throw new Error(`${this.id} is joining a roster, so it cannot found one`);
+    this.commitRoster(admitDevice(this.roster, this.id));
+  }
+
+  /**
+   * Put a device on the roster, so that it counts from now on. Only a device that is on the roster can
+   * admit another. Returns false when the device was already on it. A name that a device cannot have, and a full
+   * roster, are refused with a `RangeError`.
+   *
+   * Admitting someone is a decision about who may hold the list, and nothing here makes it: whoever calls
+   * this decides. The new device must start with no list of its own (see `PeerOptions.joining`).
+   */
+  admit(device: NodeId): boolean {
+    if (!this.roster.has(this.id)) throw new Error(`${this.id} is not on the roster, so it cannot admit ${device}`);
+    const next = admitDevice(this.roster, device);
+    if (next === this.roster) return false;
+    this.commitRoster(next);
+    return true;
+  }
+
+  /** Hand a new roster to `onRoster`, then make it this device's. */
+  private commitRoster(next: Roster): void {
+    this.onRoster?.(next);
+    this.roster = next;
   }
 
   /** The items this device currently shows, oldest first. */
