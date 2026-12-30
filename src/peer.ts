@@ -58,25 +58,38 @@ import { clearTombstones, dropTags } from "./tombstones";
  *   `reply` is true the sender also wants the receiver's roster back, and gets it if it differs. A roster
  *   is only names, so the whole of it is sent every time, and joining one is safe to repeat and to do in
  *   any order, which is why a lost or doubled message needs nothing done about it.
+ *
+ * A device that has a roster puts the fingerprint of it on each `hello`, `state`, `summary`, `slice` and
+ * `cleared` it sends (`rosterDigest`). It says which devices the sender counts at the moment it says what it
+ * holds, and a `hello` whose fingerprint is not the receiver's starts an exchange of rosters.
  */
 export type SyncMessage =
-  | { readonly kind: "hello"; readonly digest: string }
+  | { readonly kind: "hello"; readonly digest: string; readonly rosterDigest?: string }
   | { readonly kind: "refused"; readonly aheadBy: number; readonly limit: number }
-  | { readonly kind: "cleared"; readonly tags: readonly string[] }
+  | { readonly kind: "cleared"; readonly tags: readonly string[]; readonly rosterDigest?: string }
   | { readonly kind: "roster"; readonly roster: Roster; readonly reply: boolean }
-  | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
+  | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean; readonly rosterDigest?: string }
   | {
       readonly kind: "summary";
       readonly digest: string;
       readonly count: number;
       readonly digests: string;
+      readonly rosterDigest?: string;
     }
   | {
       readonly kind: "slice";
       readonly count: number;
       readonly buckets: readonly number[];
       readonly state: ChecklistState;
+      readonly rosterDigest?: string;
     };
+
+/**
+ * The messages that can show another device that this one holds something, and so carry `rosterDigest`: the
+ * fingerprint of the roster the sender counts, put there by a device that has one. A device that has none
+ * leaves it off, and a message from before rosters existed has none.
+ */
+export type MarkedMessage = Extract<SyncMessage, { kind: "hello" | "state" | "summary" | "slice" | "cleared" }>;
 
 /** How a peer puts a message on the network. */
 export type SendFn = (to: NodeId, message: SyncMessage) => void;
@@ -376,6 +389,12 @@ export class Peer {
     }
   }
 
+  /** Put a message on the network, marked with the fingerprint of the roster this device counts when it has one. */
+  private say(to: NodeId, message: MarkedMessage): void {
+    const rosterDigest = this.rosterDigest();
+    this.send(to, rosterDigest === undefined ? message : { ...message, rosterDigest });
+  }
+
   /** Hand a new roster to `onRoster`, then make it this device's. */
   private commitRoster(next: Roster): void {
     this.onRoster?.(next);
@@ -585,7 +604,7 @@ export class Peer {
       const forgotten = [...found].filter((tag) => received.items.removed.has(tag)).sort(byCode);
       const size = Math.min(this.pieceSize, MAX_NOTICE_TAGS);
       for (let at = 0; at < forgotten.length; at += size) {
-        this.send(from, { kind: "cleared", tags: forgotten.slice(at, at + size) });
+        this.say(from, { kind: "cleared", tags: forgotten.slice(at, at + size) });
       }
     }
     return dropTags(received, found);
@@ -644,14 +663,14 @@ export class Peer {
 
   /** Tell another device what this device has, by fingerprint only. */
   hello(to: NodeId): void {
-    this.send(to, { kind: "hello", digest: this.digest() });
+    this.say(to, { kind: "hello", digest: this.digest() });
   }
 
   /** Handle a message from another device. */
   receive(from: NodeId, message: SyncMessage): void {
     switch (message.kind) {
       case "hello":
-        this.onHello(from, message.digest);
+        this.onHello(from, message.digest, message.rosterDigest);
         return;
       case "state":
         this.onState(from, message);
@@ -687,7 +706,13 @@ export class Peer {
     if (reply && !sameRoster(this.roster, theirs)) this.send(from, { kind: "roster", roster: this.roster, reply: false });
   }
 
-  private onHello(from: NodeId, digest: string): void {
+  private onHello(from: NodeId, digest: string, theirRoster: string | undefined): void {
+    // A greeting that counts other devices than this one does is how two devices find out that their rosters
+    // differ. Each asks the other for its roster, and each joins what it is sent, so they end up counting the
+    // same devices. It costs nothing while they agree, which is nearly always.
+    if (theirRoster !== this.rosterDigest()) {
+      this.send(from, { kind: "roster", roster: this.roster, reply: true });
+    }
     // Same fingerprint means same checklist, so there is nothing to send. It also means the
     // sender holds every stamp this device's checklist does, which is worth knowing.
     if (digest === this.digest()) {
@@ -697,12 +722,12 @@ export class Peer {
     }
     const items = itemCount(this.state);
     if (items <= this.wholeStateUpTo) {
-      this.send(from, { kind: "state", state: this.state, reply: true });
+      this.say(from, { kind: "state", state: this.state, reply: true });
       return;
     }
     // A long list is not sent to find out how it differs: say what is in each group instead.
     const count = bucketCount(items);
-    this.send(from, { kind: "summary", digest: this.digest(), count, digests: bucketDigests(this.state, count) });
+    this.say(from, { kind: "summary", digest: this.digest(), count, digests: bucketDigests(this.state, count) });
   }
 
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
@@ -742,7 +767,7 @@ export class Peer {
       // checklist that has items, so this is not a difference a slice can carry: it is a clash
       // of fingerprints, or something in the checklist that no item owns. Whatever it is, the
       // whole checklist settles it, and the sender merges and answers.
-      this.send(from, { kind: "state", state: this.state, reply: true });
+      this.say(from, { kind: "state", state: this.state, reply: true });
       return;
     }
     this.learnRemovalsInAgreeingGroups(from, count, differing);
@@ -751,7 +776,7 @@ export class Peer {
     // with its own items from the groups named, and can only tell which of them the sender
     // lacks if it has been given the sender's whole group.
     for (const buckets of bucketRuns(this.state, count, differing, this.pieceSize)) {
-      this.send(from, { kind: "slice", count, buckets, state: itemsInBuckets(this.state, count, buckets) });
+      this.say(from, { kind: "slice", count, buckets, state: itemsInBuckets(this.state, count, buckets) });
     }
   }
 
@@ -775,7 +800,7 @@ export class Peer {
    */
   private sendPieces(to: NodeId, news: ChecklistState): void {
     for (const piece of splitState(news, this.pieceSize)) {
-      this.send(to, { kind: "state", state: piece, reply: false });
+      this.say(to, { kind: "state", state: piece, reply: false });
     }
   }
 

@@ -76,6 +76,12 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "roster", "reply": true or false, "members": [name, ...] }
  *
+ * A device that has a roster adds `"rosterDigest": "14 hex digits"` to a hello, state, summary, slice or cleared,
+ * the fingerprint of the roster it counts. A device that has none leaves it off, and so a message
+ * from a device that is not managed is the text it has always been. A page from before it existed refuses
+ * a message that has it, for an unexpected key, which is only seen between a device that has a roster
+ * and a page that cannot have one.
+ *
  * where `state` is the checklist as `encodeChecklist` writes it, so it is read
  * back, and checked, by the same code that reads a saved copy. A page from before
  * `summary` and `slice` existed refuses them as an unknown kind, and goes on
@@ -88,11 +94,13 @@ export interface Envelope {
 export function encodeMessage(envelope: Envelope): string {
   const { from, to, message } = envelope;
   const head = { format: WIRE_FORMAT, version: WIRE_VERSION, from, to };
+  // A device that has no roster leaves the fingerprint off, so what it writes is what it always wrote.
+  const mark = "rosterDigest" in message && message.rosterDigest !== undefined ? { rosterDigest: message.rosterDigest } : {};
   switch (message.kind) {
     case "hello":
-      return JSON.stringify({ ...head, kind: "hello", digest: message.digest });
+      return JSON.stringify({ ...head, kind: "hello", digest: message.digest, ...mark });
     case "state":
-      return JSON.stringify({ ...head, kind: "state", reply: message.reply, state: encodeChecklist(message.state) });
+      return JSON.stringify({ ...head, kind: "state", reply: message.reply, state: encodeChecklist(message.state), ...mark });
     case "summary":
       return JSON.stringify({
         ...head,
@@ -100,6 +108,7 @@ export function encodeMessage(envelope: Envelope): string {
         digest: message.digest,
         count: message.count,
         digests: message.digests,
+        ...mark,
       });
     case "slice":
       return JSON.stringify({
@@ -108,11 +117,12 @@ export function encodeMessage(envelope: Envelope): string {
         count: message.count,
         buckets: message.buckets,
         state: encodeChecklist(message.state),
+        ...mark,
       });
     case "refused":
       return JSON.stringify({ ...head, kind: "refused", aheadBy: message.aheadBy, limit: message.limit });
     case "cleared":
-      return JSON.stringify({ ...head, kind: "cleared", tags: message.tags });
+      return JSON.stringify({ ...head, kind: "cleared", tags: message.tags, ...mark });
     case "roster":
       return JSON.stringify({ ...head, kind: "roster", reply: message.reply, members: membersOf(message.roster) });
   }
@@ -134,6 +144,9 @@ const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets
 const REFUSED_KEYS = ["format", "version", "from", "to", "kind", "aheadBy", "limit"];
 const CLEARED_KEYS = ["format", "version", "from", "to", "kind", "tags"];
 const ROSTER_KEYS = ["format", "version", "from", "to", "kind", "reply", "members"];
+
+/** The kinds of message that can carry `rosterDigest`: the ones that can show another device that the sender holds something. */
+const MARKED: ReadonlySet<string> = new Set(["hello", "state", "summary", "slice", "cleared"]);
 
 const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   hello: HELLO_KEYS,
@@ -186,7 +199,8 @@ export function decodeMessage(text: string): DecodedMessage {
     return { ok: false, error: `unknown kind ${String(data.kind)}` };
   }
   const kind = data.kind as SyncMessage["kind"];
-  const extra = keyProblem(data, KEYS[kind]);
+  const marked = MARKED.has(kind) && Object.hasOwn(data, "rosterDigest");
+  const extra = keyProblem(data, marked ? [...KEYS[kind], "rosterDigest"] : KEYS[kind]);
   if (extra !== undefined) return { ok: false, error: extra };
   const { from, to } = data;
   if (typeof from !== "string") return { ok: false, error: "from must be text" };
@@ -196,6 +210,18 @@ export function decodeMessage(text: string): DecodedMessage {
   // A message comes from one device. "*" is how a message is addressed to all of them.
   if (from === EVERYONE) return { ok: false, error: "from must be a device" };
 
+  const decoded = decodeBody(kind, data, from, to);
+  if (!decoded.ok || !marked) return decoded;
+  // The fingerprint of the roster the sender counts, which is on the message of a device that has one.
+  const rosterDigest = data.rosterDigest;
+  if (typeof rosterDigest !== "string" || !DIGEST.test(rosterDigest)) {
+    return { ok: false, error: "rosterDigest must be 14 hex digits" };
+  }
+  return { ok: true, envelope: { ...decoded.envelope, message: { ...decoded.envelope.message, rosterDigest } as SyncMessage } };
+}
+
+/** Read what is particular to each kind of message, once the parts every message has have been checked. */
+function decodeBody(kind: SyncMessage["kind"], data: Record<string, unknown>, from: string, to: string): DecodedMessage {
   if (kind === "hello") {
     if (typeof data.digest !== "string" || !DIGEST.test(data.digest)) {
       return { ok: false, error: "digest must be 14 hex digits" };
