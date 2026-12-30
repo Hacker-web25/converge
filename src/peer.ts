@@ -225,6 +225,13 @@ export interface PeerOptions {
    * message. If it throws, the roster does not change and the error reaches the caller.
    */
   readonly onRoster?: (roster: Roster) => void;
+  /**
+   * Called when a device that is not on the roster greets this one, which is how a device that wants to
+   * join makes itself known. Only a device that is on the roster hears it, since only such a device can
+   * admit another, and who may join is decided by whoever answers by calling `admit`. The same device is
+   * heard at every greeting until it is admitted, so whoever shows it to a person should show it once.
+   */
+  readonly onJoinRequest?: (device: NodeId) => void;
 }
 
 /**
@@ -277,6 +284,7 @@ export class Peer {
 
   private readonly joining: boolean;
   private readonly onRoster: ((roster: Roster) => void) | undefined;
+  private readonly onJoinRequest: ((device: NodeId) => void) | undefined;
   private readonly views = new Map<NodeId, Frontier>();
   private readonly removalViews = new Map<NodeId, Set<Tag>>();
   private readonly removalSources = new Map<NodeId, ReadonlySet<Tag>>();
@@ -318,6 +326,7 @@ export class Peer {
     }
     if (options.state) this.state = options.state;
     this.onRoster = options.onRoster;
+    this.onJoinRequest = options.onJoinRequest;
     if (options.roster) {
       if (options.roster.size > MAX_MEMBERS) {
         throw new RangeError(`a roster holds at most ${MAX_MEMBERS} devices, got ${options.roster.size}`);
@@ -387,6 +396,18 @@ export class Peer {
     for (const device of membersOf(this.roster)) {
       if (device !== this.id) this.send(device, { kind: "roster", roster: this.roster, reply: false });
     }
+  }
+
+  /**
+   * Whether this device gives list data to the device, and takes it from it. A device that is not managed deals
+   * with everyone, as it always did. One that has a roster, or is waiting for one, deals only with the devices on
+   * it, and only while it is on it itself: a device that has not seen itself admitted holds no list, and a device
+   * that has not been admitted must not be handed one, since the others do not wait for it before they forget.
+   * Everything else a device says goes to anyone, since it holds nothing of the list.
+   */
+  private dealsWith(device: NodeId): boolean {
+    if (this.roster.size === 0 && !this.joining) return true;
+    return this.roster.has(this.id) && this.roster.has(device);
   }
 
   /** Put a message on the network, marked with the fingerprint of the roster this device counts when it has one. */
@@ -687,7 +708,8 @@ export class Peer {
         return;
       case "cleared":
         // Nothing to answer: the sender is only saying that it held these, and it is not waiting for anything.
-        this.learnRemovals(from, new Set(message.tags));
+        // A device that does not count shows nothing, since nobody waits for it.
+        if (this.dealsWith(from)) this.learnRemovals(from, new Set(message.tags));
         return;
       case "roster":
         this.onRosterMessage(from, message.roster, message.reply);
@@ -713,6 +735,12 @@ export class Peer {
     if (theirRoster !== this.rosterDigest()) {
       this.send(from, { kind: "roster", roster: this.roster, reply: true });
     }
+    if (!this.dealsWith(from)) {
+      // A device that does not count is told who does, above, and given nothing of the list. If it wants to
+      // join, this is how it says so.
+      if (this.roster.has(this.id)) this.onJoinRequest?.(from);
+      return;
+    }
     // Same fingerprint means same checklist, so there is nothing to send. It also means the
     // sender holds every stamp this device's checklist does, which is worth knowing.
     if (digest === this.digest()) {
@@ -731,6 +759,8 @@ export class Peer {
   }
 
   private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
+    // A list from a device that does not count is turned away whole: nothing of it is merged, learned or answered.
+    if (!this.dealsWith(from)) return;
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
     // order, so a duplicated or late message does no harm. What this device has forgotten stays out.
     const heard = this.withoutCleared(from, message.state);
@@ -752,6 +782,7 @@ export class Peer {
   }
 
   private onSummary(from: NodeId, digest: string, count: number, digests: string): void {
+    if (!this.dealsWith(from)) return;
     // A summary that does not make sense is not answered. A device that reads text off a
     // channel has already refused it; this is for a message that arrives some other way.
     if (!isBucketCount(count) || digests.length !== count * FINGERPRINT_LENGTH) return;
@@ -781,6 +812,7 @@ export class Peer {
   }
 
   private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
+    if (!this.dealsWith(from)) return;
     const heard = this.withoutCleared(from, state);
     const merged = this.merge(from, heard);
     this.learn(from, frontierOf(state));
