@@ -637,8 +637,11 @@ export class Peer {
    * device's own, which a fingerprint that matches shows the sender to hold, so the same answer is
    * not worked out again for the same checklist.
    */
-  private learnRemovals(from: NodeId, held: ReadonlySet<Tag>, own = false): void {
-    if (from === this.id) return;
+  private learnRemovals(from: NodeId, held: ReadonlySet<Tag>, rostersAgree: boolean, own = false): void {
+    // Proof counts only when the sender and this device count the same devices (`rostersAgree`). A sender that
+    // counts one this device has not heard of is held to what that device holds as well, and this device must
+    // know that before it forgets anything on the strength of the sender. See `Peer.clear`.
+    if (from === this.id || !rostersAgree) return;
     if (own && this.removalSources.get(from) === held) return;
     const mine = this.state.items.removed;
     // Nothing to learn, and nothing to note: a name that shows nothing is not given a place.
@@ -665,16 +668,21 @@ export class Peer {
    * this, two devices that differ in one group could never learn that they agree on the rest, and
    * devices that each forgot something different would wait on each other for good.
    */
-  private learnRemovalsInAgreeingGroups(from: NodeId, count: number, differing: readonly number[]): void {
+  private learnRemovalsInAgreeingGroups(
+    from: NodeId,
+    count: number,
+    differing: readonly number[],
+    rostersAgree: boolean,
+  ): void {
     const { removed, adds } = this.state.items;
     if (removed.size === 0) return;
     const apart = new Set(differing);
-    const agreed = new Set<Tag>();
+    const matching = new Set<Tag>();
     for (const tag of removed) {
       const id = adds.get(tag);
-      if (id !== undefined && !apart.has(bucketOf(id, count))) agreed.add(tag);
+      if (id !== undefined && !apart.has(bucketOf(id, count))) matching.add(tag);
     }
-    this.learnRemovals(from, agreed);
+    this.learnRemovals(from, matching, rostersAgree);
   }
 
   /** A short fingerprint of this device's whole checklist. */
@@ -694,13 +702,13 @@ export class Peer {
         this.onHello(from, message.digest, message.rosterDigest);
         return;
       case "state":
-        this.onState(from, message);
+        this.onState(from, message, message.rosterDigest === this.rosterDigest());
         return;
       case "summary":
-        this.onSummary(from, message.digest, message.count, message.digests);
+        this.onSummary(from, message.digest, message.count, message.digests, message.rosterDigest === this.rosterDigest());
         return;
       case "slice":
-        this.onSlice(from, message.count, message.buckets, message.state);
+        this.onSlice(from, message.count, message.buckets, message.state, message.rosterDigest === this.rosterDigest());
         return;
       case "refused":
         // It asks for nothing, and is not answered, so two devices that refuse each other do not go on forever.
@@ -709,7 +717,9 @@ export class Peer {
       case "cleared":
         // Nothing to answer: the sender is only saying that it held these, and it is not waiting for anything.
         // A device that does not count shows nothing, since nobody waits for it.
-        if (this.dealsWith(from)) this.learnRemovals(from, new Set(message.tags));
+        if (this.dealsWith(from)) {
+          this.learnRemovals(from, new Set(message.tags), message.rosterDigest === this.rosterDigest());
+        }
         return;
       case "roster":
         this.onRosterMessage(from, message.roster, message.reply);
@@ -729,10 +739,11 @@ export class Peer {
   }
 
   private onHello(from: NodeId, digest: string, theirRoster: string | undefined): void {
+    const rostersAgree = theirRoster === this.rosterDigest();
     // A greeting that counts other devices than this one does is how two devices find out that their rosters
     // differ. Each asks the other for its roster, and each joins what it is sent, so they end up counting the
     // same devices. It costs nothing while they agree, which is nearly always.
-    if (theirRoster !== this.rosterDigest()) {
+    if (!rostersAgree) {
       this.send(from, { kind: "roster", roster: this.roster, reply: true });
     }
     if (!this.dealsWith(from)) {
@@ -745,7 +756,7 @@ export class Peer {
     // sender holds every stamp this device's checklist does, which is worth knowing.
     if (digest === this.digest()) {
       this.learn(from, frontierOf(this.state));
-      this.learnRemovals(from, this.state.items.removed, true);
+      this.learnRemovals(from, this.state.items.removed, rostersAgree, true);
       return;
     }
     const items = itemCount(this.state);
@@ -758,7 +769,7 @@ export class Peer {
     this.say(from, { kind: "summary", digest: this.digest(), count, digests: bucketDigests(this.state, count) });
   }
 
-  private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>): void {
+  private onState(from: NodeId, message: Extract<SyncMessage, { kind: "state" }>, rostersAgree: boolean): void {
     // A list from a device that does not count is turned away whole: nothing of it is merged, learned or answered.
     if (!this.dealsWith(from)) return;
     // A checklist, or a part of one: merge it in. Merging is safe to repeat and to do out of
@@ -767,7 +778,7 @@ export class Peer {
     const merged = this.merge(from, heard);
     // The sender holds what it sent, whether or not this device took it in.
     this.learn(from, frontierOf(message.state));
-    this.learnRemovals(from, message.state.items.removed);
+    this.learnRemovals(from, message.state.items.removed, rostersAgree);
     // A checklist that was refused for its clock changed nothing here, but the sender still asked
     // for what this device holds that it lacks, and that is safe to give: these stamps are not
     // the ones that are too far ahead. Without it, a device whose clock is off would hear of
@@ -781,7 +792,7 @@ export class Peer {
     }
   }
 
-  private onSummary(from: NodeId, digest: string, count: number, digests: string): void {
+  private onSummary(from: NodeId, digest: string, count: number, digests: string, rostersAgree: boolean): void {
     if (!this.dealsWith(from)) return;
     // A summary that does not make sense is not answered. A device that reads text off a
     // channel has already refused it; this is for a message that arrives some other way.
@@ -791,7 +802,7 @@ export class Peer {
       // The same checklist as the sender's: a summary that was overtaken, or sent twice.
       if (digest === this.digest()) {
         this.learn(from, frontierOf(this.state));
-        this.learnRemovals(from, this.state.items.removed, true);
+        this.learnRemovals(from, this.state.items.removed, rostersAgree, true);
         return;
       }
       // Every group is the same, yet the checklists are not. The groups cover everything in a
@@ -801,7 +812,7 @@ export class Peer {
       this.say(from, { kind: "state", state: this.state, reply: true });
       return;
     }
-    this.learnRemovalsInAgreeingGroups(from, count, differing);
+    this.learnRemovalsInAgreeingGroups(from, count, differing, rostersAgree);
     // The items of the differing groups go in slices of about `pieceSize` items, each naming
     // only the groups it carries. A group is never cut, because the receiver answers a slice
     // with its own items from the groups named, and can only tell which of them the sender
@@ -811,12 +822,18 @@ export class Peer {
     }
   }
 
-  private onSlice(from: NodeId, count: number, buckets: readonly number[], state: ChecklistState): void {
+  private onSlice(
+    from: NodeId,
+    count: number,
+    buckets: readonly number[],
+    state: ChecklistState,
+    rostersAgree: boolean,
+  ): void {
     if (!this.dealsWith(from)) return;
     const heard = this.withoutCleared(from, state);
     const merged = this.merge(from, heard);
     this.learn(from, frontierOf(state));
-    this.learnRemovals(from, state.items.removed);
+    this.learnRemovals(from, state.items.removed, rostersAgree);
     if (!isBucketCount(count)) return;
     // The sender's items from these groups are all in hand, so the answer is exactly what
     // it lacks from them: this device's items in the same groups, less what it just sent. A

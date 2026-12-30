@@ -141,9 +141,10 @@ describe("a notice from a device that does not count", () => {
 
   it("shows nothing about a removal, though one from a device that does count does", () => {
     const { phone, tag } = phoneWithARemoval({ roster: roster("phone", "laptop") });
-    phone.peer.receive("stranger", { kind: "cleared", tags: [tag] });
+    const rosterDigestOfPair = rosterDigest(roster("phone", "laptop"));
+    phone.peer.receive("stranger", { kind: "cleared", tags: [tag], rosterDigest: rosterDigestOfPair });
     expect(phone.peer.holdersOfRemoval(tag)).toEqual([]);
-    phone.peer.receive("laptop", { kind: "cleared", tags: [tag] });
+    phone.peer.receive("laptop", { kind: "cleared", tags: [tag], rosterDigest: rosterDigestOfPair });
     expect(phone.peer.holdersOfRemoval(tag)).toEqual(["laptop"]);
   });
 
