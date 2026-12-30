@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HybridClock } from "../src/clock";
+import { bucketCount, bucketDigests } from "../src/buckets";
+import { itemCount } from "../src/bundles";
 import { Peer, type PeerOptions, type SyncMessage } from "../src/peer";
 import { rosterDigest, type Roster } from "../src/roster";
 
@@ -96,6 +98,19 @@ describe("proof that a device holds a removal, with rosters", () => {
     expect(agreeing.d.phone.holdersOfRemoval(agreeing.d.tag)).toEqual(["laptop"]);
     const other = build(TRIO_MARK);
     expect(other.d.phone.holdersOfRemoval(other.d.tag)).toEqual([]);
+  });
+
+  it("counts a summary of the very same list, which says the sender holds every removal, only when the rosters agree", () => {
+    const summaryOf = (d: ReturnType<typeof devices>, mark: string): SyncMessage => {
+      const count = bucketCount(itemCount(d.laptop.state));
+      return { kind: "summary", digest: d.laptop.digest(), count, digests: bucketDigests(d.laptop.state, count), rosterDigest: mark };
+    };
+    const agreeing = devices();
+    agreeing.phone.receive("laptop", summaryOf(agreeing, PAIR_MARK));
+    expect(agreeing.phone.holdersOfRemoval(agreeing.tag)).toEqual(["laptop"]);
+    const other = devices();
+    other.phone.receive("laptop", summaryOf(other, TRIO_MARK));
+    expect(other.phone.holdersOfRemoval(other.tag)).toEqual([]);
   });
 
   it("still takes in the list and the frontier from a sender that counts other devices, only not as proof of a removal", () => {
