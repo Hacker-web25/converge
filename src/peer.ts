@@ -540,16 +540,23 @@ export class Peer {
   }
 
   /**
-   * The removals this device could forget now: each one that every device on `roster` is known to
+   * The removals this device could forget now: each one that every device on the roster is known to
    * hold (see `holdersOfRemoval`). This device itself is not asked, and a name given twice counts
    * once. With nobody else on the roster, every removal is ready.
    *
-   * The roster is the devices that count, and it is whoever calls this who says who they are. A device
-   * that is left off it is not waited for, so if it holds an add and has not seen its removal, forgetting
-   * the removal lets that add come back to every device the next time it syncs.
+   * The roster is this device's own (`Peer.roster`) unless one is given. A device that is not on its own roster,
+   * which includes every device that has none, has no devices it may count and forgets nothing, where an empty
+   * roster that is given would make every removal ready. Proof from a device counts only when it and this
+   * device counted the same devices when it sent it, and a device admitted since is waited for like the rest, so a
+   * device that has joined and not spoken, or that never will, holds every removal up.
+   *
+   * A roster that is given is whoever calls this who says who counts. A device that is left off it is not waited
+   * for, so if it holds an add and has not seen its removal, forgetting the removal lets that add come back
+   * to every device the next time it syncs.
    */
-  clearable(roster: Iterable<NodeId>): Tag[] {
-    const others = [...new Set(roster)].filter((device) => device !== this.id);
+  clearable(roster?: Iterable<NodeId>): Tag[] {
+    if (roster === undefined && !this.roster.has(this.id)) return [];
+    const others = [...new Set(roster ?? this.roster)].filter((device) => device !== this.id);
     const ready: Tag[] = [];
     for (const tag of this.state.items.removed) {
       if (others.every((device) => this.removalViews.get(device)?.has(tag))) ready.push(tag);
@@ -573,7 +580,7 @@ export class Peer {
    * roster is there to rule out. If one turns up all the same, its add is turned away here for as long
    * as the tag is remembered.
    */
-  clear(roster: Iterable<NodeId>): number {
+  clear(roster?: Iterable<NodeId>): number {
     const tags = this.clearable(roster);
     if (tags.length === 0) return 0;
     this.commit(clearTombstones(this.state, tags));
