@@ -54,13 +54,17 @@ export {
 } from "./peer";
 export {
   admitDevice,
+  canonicalRoster,
   emptyRoster,
   MAX_MEMBER_NAME_LENGTH,
   MAX_MEMBERS,
   memberNameProblem,
   membersOf,
   mergeRosters,
+  readMembers,
+  rosterDigest,
   sameRoster,
+  type ReadMembers,
   type Roster,
 } from "./roster";
 export { clearTombstones } from "./tombstones";

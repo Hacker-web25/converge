@@ -1,3 +1,4 @@
+import { fingerprintOf } from "./digest";
 import type { NodeId } from "./network";
 import { byCode } from "./order";
 
@@ -76,4 +77,53 @@ export function sameRoster(a: Roster, b: Roster): boolean {
     if (!b.has(device)) return false;
   }
   return true;
+}
+
+/**
+ * A text form of a roster that is the same for rosters that hold the same devices, whatever order they
+ * were admitted in: the names, sorted, as a JSON list, so a name with a comma in it cannot be taken for two.
+ */
+export function canonicalRoster(roster: Roster): string {
+  return JSON.stringify(membersOf(roster));
+}
+
+/**
+ * A short fingerprint of a roster: 14 hex digits, the same for rosters that hold the same devices. A
+ * device puts it on what it sends, so the device that gets it can tell at once whether the sender
+ * counts the same devices as it does. Like a checklist's digest it is a hint and not a security measure.
+ */
+export function rosterDigest(roster: Roster): string {
+  const known = digests.get(roster);
+  if (known !== undefined) return known;
+  const digest = fingerprintOf(canonicalRoster(roster));
+  digests.set(roster, digest);
+  return digest;
+}
+
+/** Digests already worked out, by roster object. A roster is never changed once made, so its digest never changes. */
+const digests = new WeakMap<Roster, string>();
+
+/** What `readMembers` gives back: the roster, or the first thing wrong with the list. */
+export type ReadMembers = { readonly ok: true; readonly roster: Roster } | { readonly ok: false; readonly error: string };
+
+/**
+ * Read a list of device names that came from another device, such as the one in a roster message. The list
+ * is not trusted. It must be a list of at most `MAX_MEMBERS` names that a device can have, in order, each
+ * after the one before, so that a roster has one way to be written and a name is never listed twice. It
+ * never throws; it gives back the roster, or the first thing wrong with the list.
+ */
+export function readMembers(value: unknown): ReadMembers {
+  if (!Array.isArray(value)) return { ok: false, error: "members must be a list of names" };
+  if (value.length > MAX_MEMBERS) return { ok: false, error: `members must name no more than ${MAX_MEMBERS} devices` };
+  let last: string | undefined;
+  for (const name of value) {
+    if (typeof name !== "string") return { ok: false, error: "members must be names" };
+    const problem = memberNameProblem(name);
+    if (problem !== undefined) return { ok: false, error: `members: ${problem}` };
+    if (last !== undefined && byCode(last, name) >= 0) {
+      return { ok: false, error: "members must be in order, each after the one before" };
+    }
+    last = name;
+  }
+  return { ok: true, roster: new Set(value as string[]) };
 }

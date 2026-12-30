@@ -26,7 +26,7 @@ describe("what the package exports for frontiers and the saved format", () => {
   });
 
   it("has the functions that make and join rosters, and the limits on them", () => {
-    for (const name of ["emptyRoster", "admitDevice", "mergeRosters", "membersOf", "sameRoster", "memberNameProblem"]) {
+    for (const name of ["emptyRoster", "admitDevice", "mergeRosters", "membersOf", "sameRoster", "memberNameProblem", "canonicalRoster", "rosterDigest", "readMembers"]) {
       expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
     }
     expect(converge.MAX_MEMBERS).toBe(100);
