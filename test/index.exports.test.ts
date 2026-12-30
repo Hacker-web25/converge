@@ -25,6 +25,14 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(typeof converge.isTag).toBe("function");
   });
 
+  it("has the functions that make and join rosters, and the limits on them", () => {
+    for (const name of ["emptyRoster", "admitDevice", "mergeRosters", "membersOf", "sameRoster", "memberNameProblem"]) {
+      expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
+    }
+    expect(converge.MAX_MEMBERS).toBe(100);
+    expect(converge.MAX_MEMBER_NAME_LENGTH).toBe(100);
+  });
+
   it("writes a document that its own reader gives back with the frontier", () => {
     const clock = new converge.HybridClock("phone", () => 1_000);
     const { state } = converge.addItem(converge.emptyChecklist(), clock, "milk");

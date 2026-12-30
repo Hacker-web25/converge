@@ -52,6 +52,17 @@ export {
   type SendFn,
   type SyncMessage,
 } from "./peer";
+export {
+  admitDevice,
+  emptyRoster,
+  MAX_MEMBER_NAME_LENGTH,
+  MAX_MEMBERS,
+  memberNameProblem,
+  membersOf,
+  mergeRosters,
+  sameRoster,
+  type Roster,
+} from "./roster";
 export { clearTombstones } from "./tombstones";
 export {
   loadChecklist,
