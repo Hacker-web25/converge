@@ -140,6 +140,21 @@ describe("PeerOptions.roster and joining", () => {
     expect(peerAt("new", { joining: true }).members()).toEqual([]);
   });
 
+  it("will not let a device join that holds only the registers of items it forgot, or only adds with no registers", () => {
+    const old = peerAt("old");
+    old.add("milk");
+    old.remove(old.items()[0]!.id);
+    expect(old.clear([])).toBe(1);
+    expect(old.state.items.adds.size).toBe(0);
+    expect(old.state.fields.size).toBe(1);
+    expect(() => peerAt("new", { joining: true, state: old.state })).toThrow(/starts with no list/);
+    const fresh = peerAt("old");
+    fresh.add("milk");
+    const addsOnly = { ...fresh.state, fields: new Map() };
+    expect(addsOnly.items.adds.size).toBe(1);
+    expect(() => peerAt("new", { joining: true, state: addsOnly })).toThrow(/starts with no list/);
+  });
+
   it("lets a device that is given a roster start from its list, since it is not joining", () => {
     const old = peerAt("old");
     old.add("milk");
