@@ -3,6 +3,7 @@ import { decodeChecklist, encodeChecklist } from "../codec";
 import { byCode } from "../order";
 import { isTag } from "../orset";
 import { MAX_NOTICE_TAGS, type SyncMessage } from "../peer";
+import { membersOf, readMembers } from "../roster";
 
 /** Names the kind of text, so something else is not mistaken for a sync message. */
 export const WIRE_FORMAT = "converge-sync";
@@ -70,13 +71,19 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "cleared", "tags": [tag, ...] }
  *
+ * and, to say which devices the sender counts, with the names in order:
+ *
+ *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
+ *     "kind": "roster", "reply": true or false, "members": [name, ...] }
+ *
  * where `state` is the checklist as `encodeChecklist` writes it, so it is read
  * back, and checked, by the same code that reads a saved copy. A page from before
  * `summary` and `slice` existed refuses them as an unknown kind, and goes on
  * answering greetings with whole checklists; a page from before `refused` existed
  * does the same with that one, and the device that sent it is simply not told. A page from
  * before `cleared` existed does nothing with it either, and a device that is sent removals
- * by such a page never hears that they were forgotten, so it goes on holding them.
+ * by such a page never hears that they were forgotten, so it goes on holding them. A page from
+ * before `roster` existed counts it as an unknown kind, and goes on with no roster.
  */
 export function encodeMessage(envelope: Envelope): string {
   const { from, to, message } = envelope;
@@ -106,6 +113,8 @@ export function encodeMessage(envelope: Envelope): string {
       return JSON.stringify({ ...head, kind: "refused", aheadBy: message.aheadBy, limit: message.limit });
     case "cleared":
       return JSON.stringify({ ...head, kind: "cleared", tags: message.tags });
+    case "roster":
+      return JSON.stringify({ ...head, kind: "roster", reply: message.reply, members: membersOf(message.roster) });
   }
 }
 
@@ -124,6 +133,7 @@ const SUMMARY_KEYS = ["format", "version", "from", "to", "kind", "digest", "coun
 const SLICE_KEYS = ["format", "version", "from", "to", "kind", "count", "buckets", "state"];
 const REFUSED_KEYS = ["format", "version", "from", "to", "kind", "aheadBy", "limit"];
 const CLEARED_KEYS = ["format", "version", "from", "to", "kind", "tags"];
+const ROSTER_KEYS = ["format", "version", "from", "to", "kind", "reply", "members"];
 
 const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   hello: HELLO_KEYS,
@@ -132,6 +142,7 @@ const KEYS: Readonly<Record<SyncMessage["kind"], readonly string[]>> = {
   slice: SLICE_KEYS,
   refused: REFUSED_KEYS,
   cleared: CLEARED_KEYS,
+  roster: ROSTER_KEYS,
 };
 
 /** The first key that is missing or extra, as a reason, or undefined when the keys are exactly these. */
@@ -193,6 +204,7 @@ export function decodeMessage(text: string): DecodedMessage {
   }
   if (kind === "refused") return decodeRefused(data, from, to);
   if (kind === "cleared") return decodeCleared(data, from, to);
+  if (kind === "roster") return decodeRoster(data, from, to);
   if (kind === "summary" || kind === "slice") return decodeGroups(kind, data, from, to);
   if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
   if (typeof data.state !== "string") return { ok: false, error: "state must be text" };
@@ -228,6 +240,14 @@ function decodeCleared(data: Record<string, unknown>, from: string, to: string):
     last = tag;
   }
   return { ok: true, envelope: { from, to, message: { kind: "cleared", tags: tags as string[] } } };
+}
+
+/** Read what is particular to a `roster` message: whether the sender wants one back, and the names it counts. */
+function decodeRoster(data: Record<string, unknown>, from: string, to: string): DecodedMessage {
+  if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
+  const read = readMembers(data.members);
+  if (!read.ok) return { ok: false, error: read.error };
+  return { ok: true, envelope: { from, to, message: { kind: "roster", roster: read.roster, reply: data.reply } } };
 }
 
 /** The number of groups in a summary or a slice: a whole number from 1 up to the most. */

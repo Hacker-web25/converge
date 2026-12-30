@@ -20,7 +20,7 @@ import type { NodeId } from "./network";
 import { byCode } from "./order";
 import { parseTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
-import { admitDevice, emptyRoster, MAX_MEMBERS, membersOf, rosterDigest, type Roster } from "./roster";
+import { admitDevice, emptyRoster, MAX_MEMBERS, membersOf, mergeRosters, rosterDigest, sameRoster, type Roster } from "./roster";
 import { clearTombstones, dropTags } from "./tombstones";
 
 /**
@@ -53,11 +53,17 @@ import { clearTombstones, dropTags } from "./tombstones";
  *   `Peer.clear`), naming the tags. The receiver learns from it that the sender held the removal,
  *   which a device that has not forgotten the removal yet needs to know, since the sender no longer
  *   holds anything that would show it. It asks for nothing and is never answered.
+ * - `roster` carries the devices the sender counts (see `Peer.roster`). The receiver joins it to its own
+ *   when the sender is a device it counts, or when it has no roster at all and must start somewhere. When
+ *   `reply` is true the sender also wants the receiver's roster back, and gets it if it differs. A roster
+ *   is only names, so the whole of it is sent every time, and joining one is safe to repeat and to do in
+ *   any order, which is why a lost or doubled message needs nothing done about it.
  */
 export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string }
   | { readonly kind: "refused"; readonly aheadBy: number; readonly limit: number }
   | { readonly kind: "cleared"; readonly tags: readonly string[] }
+  | { readonly kind: "roster"; readonly roster: Roster; readonly reply: boolean }
   | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean }
   | {
       readonly kind: "summary";
@@ -356,7 +362,18 @@ export class Peer {
     const next = admitDevice(this.roster, device);
     if (next === this.roster) return false;
     this.commitRoster(next);
+    this.announceRoster();
     return true;
+  }
+
+  /**
+   * Tell every device on the roster, the new one included, what the roster is. The roster is saved before it is
+   * sent (see `commitRoster`). A message that is lost is made up for by a greeting, so nothing waits for an answer.
+   */
+  private announceRoster(): void {
+    for (const device of membersOf(this.roster)) {
+      if (device !== this.id) this.send(device, { kind: "roster", roster: this.roster, reply: false });
+    }
   }
 
   /** Hand a new roster to `onRoster`, then make it this device's. */
@@ -653,7 +670,21 @@ export class Peer {
         // Nothing to answer: the sender is only saying that it held these, and it is not waiting for anything.
         this.learnRemovals(from, new Set(message.tags));
         return;
+      case "roster":
+        this.onRosterMessage(from, message.roster, message.reply);
+        return;
     }
+  }
+
+  private onRosterMessage(from: NodeId, theirs: Roster, reply: boolean): void {
+    // A roster is believed from a device that counts. A device with no roster has to start from somewhere, so it takes
+    // the first it is sent, from anyone. One that would grow the roster past the limit is not taken.
+    if (this.roster.size === 0 || this.roster.has(from)) {
+      const merged = mergeRosters(this.roster, theirs);
+      if (merged !== this.roster && merged.size <= MAX_MEMBERS) this.commitRoster(merged);
+    }
+    // The sender asked for this device's roster, and it only gets one if it lacks something: an answer is never answered.
+    if (reply && !sameRoster(this.roster, theirs)) this.send(from, { kind: "roster", roster: this.roster, reply: false });
   }
 
   private onHello(from: NodeId, digest: string): void {
