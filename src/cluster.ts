@@ -1,7 +1,8 @@
 import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
-import { Peer, type PeerSettings, type Refusal, type RefusedBy, type SyncMessage } from "./peer";
+import { Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SyncMessage } from "./peer";
 import { loadChecklist, saveChecklist } from "./persist";
+import type { Roster } from "./roster";
 import type { Store } from "./store";
 
 export interface ClusterOptions extends NetworkOptions {
@@ -67,6 +68,14 @@ export class Cluster {
   private readonly startWall: number;
   private readonly skews: Readonly<Record<NodeId, number>>;
   private readonly stores = new Map<NodeId, readonly Store[]>();
+  /**
+   * The roster each device last saved. The saved format has no place for it yet, so a cluster keeps it here, which is
+   * what a restarted device starts from. Nothing about it can be damaged or torn the way a saved list can.
+   */
+  private readonly savedRosters = new Map<NodeId, Roster>();
+  /** The devices that were added to the cluster to join a roster, whether or not they have one yet. */
+  private readonly joiners = new Set<NodeId>();
+  private readonly storage: ClusterOptions["storage"];
   private readonly peerOptions: PeerSettings;
   private readonly maxDrift: number | undefined;
 
@@ -85,6 +94,7 @@ export class Cluster {
     }
 
     this.peerOptions = options.peer ?? {};
+    this.storage = options.storage;
     this.maxDrift = options.maxDrift;
     this.network = new SimNetwork<SyncMessage>(random, options);
     this.startWall = options.startWall ?? 1_700_000_000_000;
@@ -124,15 +134,53 @@ export class Cluster {
         this.peerOptions.onRefusedBy?.(refused);
       },
     };
+    const managed: PeerOptions = {
+      ...settings,
+      roster: this.savedRosters.get(id),
+      joining: this.joiners.has(id),
+      onRoster: (roster) => this.savedRosters.set(id, roster),
+    };
     const copies = this.stores.get(id);
-    if (!copies) return new Peer(id, clock, send, settings);
+    if (!copies) return new Peer(id, clock, send, managed);
     const loaded = loadChecklist(copies);
     return new Peer(id, clock, send, {
-      ...settings,
+      ...managed,
       state: loaded.state,
       frontier: loaded.frontier,
       onChange: (state, frontier) => saveChecklist(copies, state, frontier),
     });
+  }
+
+  /**
+   * Make a device and put it on the network after the cluster has started, as a device that is joining a roster. It
+   * has no list and no roster, and takes no list from any device until a roster that names it and the sender
+   * reaches it. Nothing admits it: a device on the roster has to (`Peer.admit`), or `join` does both.
+   */
+  addDevice(id: NodeId): Peer {
+    if (this.byId.has(id)) throw new Error(`device already exists: ${id}`);
+    if (this.storage) this.stores.set(id, this.storage(id));
+    this.joiners.add(id);
+    this.byId.set(id, this.createPeer(id, 0));
+    this.network.register(id, (from, message) => this.peer(id).receive(from, message));
+    // Its first greeting comes within one interval, like the first greetings of the devices the cluster began with.
+    this.nextHello.set(id, this.network.now + Math.floor(this.random() * this.gossipEvery));
+    return this.peer(id);
+  }
+
+  /**
+   * Add a device to the cluster and have `via`, a device on the roster, admit it. The new device is told the roster,
+   * and is given the list by the first device that counts it which greets it.
+   */
+  join(id: NodeId, via: NodeId): Peer {
+    this.peer(via); // fail on an unknown device before adding one
+    const joined = this.addDevice(id);
+    this.peer(via).admit(id);
+    return joined;
+  }
+
+  /** Make `id` the first device on a roster, which it then holds alone (`Peer.found`). */
+  found(id: NodeId): void {
+    this.peer(id).found();
   }
 
   /**
@@ -187,6 +235,17 @@ export class Cluster {
   clear(roster: readonly NodeId[] = [...this.byId.keys()]): number {
     let forgotten = 0;
     for (const id of roster) forgotten += this.peer(id).clear(roster);
+    return forgotten;
+  }
+
+  /**
+   * Have every device forget the removals that every device on its own roster is known to hold (`Peer.clear` with
+   * no roster given). A device with no roster forgets nothing. Returns how many removals were forgotten, counting
+   * each device's own. Unlike `clear`, nobody says who counts: each device uses the roster it holds.
+   */
+  clearOnRosters(): number {
+    let forgotten = 0;
+    for (const peer of this.byId.values()) forgotten += peer.clear();
     return forgotten;
   }
 
