@@ -54,9 +54,13 @@ export interface Run {
  * of the others yet, admits them too), edits, partitions and restarts go on, and devices forget what they
  * can by the roster they hold. After every step no device claims another holds a removal that it never
  * held, no forgotten add is alive anywhere, no roster has lost a name, and a device that is not on a roster
- * holds no list. With `dead`, one admitted device is cut off for good, so nobody may forget anything.
+ * holds no list. With `dead`, one admitted device is cut off for good, so nobody may forget anything. With
+ * `eager`, every device tries to forget after every tick of the network (10 ms) and everything is checked
+ * after each of them, so the moment a device forgets too soon is not missed.
  */
-export function simulate(seed: number, dead = false, steps = 110): Run {
+export function simulate(seed: number, mode: "plain" | "dead" | "eager" = "plain", steps = 110): Run {
+  const dead = mode === "dead";
+  const eager = mode === "eager";
   const random = mulberry32(seed);
   const restartRandom = mulberry32(seed + 2);
   const copies = new Map<string, readonly Store[]>();
@@ -149,7 +153,16 @@ export function simulate(seed: number, dead = false, steps = 110): Run {
 
   let partitioned = false;
   for (let step = 0; step < steps; step++) {
-    cluster.run(10 + randomInt(random, 50));
+    const wait = 10 + randomInt(random, 50);
+    if (eager) {
+      for (let left = wait; left > 0; left -= 10) {
+        cluster.run(Math.min(10, left));
+        for (const id of ids()) clearDevice(id);
+        check(`seed ${seed}, step ${step}, ${left} ms to go`);
+      }
+    } else {
+      cluster.run(wait);
+    }
     observe();
     const roll = random();
     if (!dead && roll < 0.06) {
@@ -210,8 +223,8 @@ export function simulate(seed: number, dead = false, steps = 110): Run {
 
 const SEEDS = 30;
 
-describe("devices that join and forget removals over random histories", () => {
-  const runs = Array.from({ length: SEEDS }, (_, seed) => simulate(seed));
+describe.each(["plain", "eager"] as const)("devices that join and forget removals over random histories (%s)", (mode) => {
+  const runs = Array.from({ length: SEEDS }, (_, seed) => simulate(seed, mode));
 
   it("ends with every device holding the same roster, which names all of them, and the same list with no removal at all", () => {
     for (const [seed, run] of runs.entries()) {
@@ -258,7 +271,7 @@ describe("devices that join and forget removals over random histories", () => {
 });
 
 describe("a member that is cut off for good, over random histories", () => {
-  const runs = Array.from({ length: SEEDS }, (_, seed) => simulate(seed, true));
+  const runs = Array.from({ length: SEEDS }, (_, seed) => simulate(seed, "dead"));
 
   it("makes every device wait for it: nothing is forgotten, and the devices still reach it with the same list", () => {
     for (const [seed, run] of runs.entries()) {
