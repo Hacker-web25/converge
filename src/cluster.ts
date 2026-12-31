@@ -2,7 +2,7 @@ import { HybridClock } from "./clock";
 import { SimNetwork, type NetworkOptions, type NodeId } from "./network";
 import { Peer, type PeerOptions, type PeerSettings, type Refusal, type RefusedBy, type SyncMessage } from "./peer";
 import { loadChecklist, saveChecklist } from "./persist";
-import type { Roster } from "./roster";
+import { mergeMemberships, unmanaged } from "./roster";
 import type { Store } from "./store";
 
 export interface ClusterOptions extends NetworkOptions {
@@ -21,7 +21,7 @@ export interface ClusterOptions extends NetworkOptions {
   readonly maxDrift?: number;
   /**
    * Where each device keeps its copies, given its name. When this is set, every
-   * device saves its checklist to those stores after each change, starts from
+   * device saves its checklist, its frontier and its roster to those stores after each change, starts from
    * whatever they already hold, and can be `restart`ed. Called once per device.
    */
   readonly storage?: (id: NodeId) => readonly Store[];
@@ -68,13 +68,6 @@ export class Cluster {
   private readonly startWall: number;
   private readonly skews: Readonly<Record<NodeId, number>>;
   private readonly stores = new Map<NodeId, readonly Store[]>();
-  /**
-   * The roster each device last saved. The saved format has no place for it yet, so a cluster keeps it here, which is
-   * what a restarted device starts from. Nothing about it can be damaged or torn the way a saved list can.
-   */
-  private readonly savedRosters = new Map<NodeId, Roster>();
-  /** The devices that were added to the cluster to join a roster, whether or not they have one yet. */
-  private readonly joiners = new Set<NodeId>();
   private readonly storage: ClusterOptions["storage"];
   private readonly peerOptions: PeerSettings;
   private readonly maxDrift: number | undefined;
@@ -112,9 +105,11 @@ export class Cluster {
   /**
    * Build a device: a clock that reads `wallOffset` ms off the cluster's time
    * (on top of the device's own skew), and a peer that saves to the device's
-   * stores and starts from what they hold, if it has any.
+   * stores and starts from what they hold, if it has any: the list, the frontier, the roster, and whether
+   * it is still joining. `joining` says that a device is being made to join a roster, which it is only the
+   * first time; after that what the copies say is what counts.
    */
-  private createPeer(id: NodeId, wallOffset: number): Peer {
+  private createPeer(id: NodeId, wallOffset: number, joining = false): Peer {
     const skew = this.skews[id] ?? 0;
     const clock = new HybridClock(id, () => this.startWall + skew + wallOffset + this.network.now, {
       ...(this.maxDrift === undefined ? {} : { maxDrift: this.maxDrift }),
@@ -134,21 +129,24 @@ export class Cluster {
         this.peerOptions.onRefusedBy?.(refused);
       },
     };
-    const managed: PeerOptions = {
-      ...settings,
-      roster: this.savedRosters.get(id),
-      joining: this.joiners.has(id),
-      onRoster: (roster) => this.savedRosters.set(id, roster),
-    };
     const copies = this.stores.get(id);
-    if (!copies) return new Peer(id, clock, send, managed);
+    if (!copies) return new Peer(id, clock, send, { ...settings, joining });
     const loaded = loadChecklist(copies);
-    return new Peer(id, clock, send, {
-      ...managed,
+    const membership = mergeMemberships(loaded.membership, { ...unmanaged(), joining });
+    // The roster is saved before the device holds it, and so before it can tell anyone, the way a list is.
+    // The device is not there yet when it is made, but it is when a roster is taken in or admitted.
+    let device: Peer | undefined;
+    const made = new Peer(id, clock, send, {
+      ...settings,
       state: loaded.state,
       frontier: loaded.frontier,
-      onChange: (state, frontier) => saveChecklist(copies, state, frontier),
+      roster: membership.roster,
+      joining: membership.joining,
+      onChange: (state, frontier) => saveChecklist(copies, state, frontier, (device as Peer).membership()),
+      onRoster: (roster) => saveChecklist(copies, (device as Peer).state, (device as Peer).frontier, { roster, joining: false }),
     });
+    device = made;
+    return made;
   }
 
   /**
@@ -159,8 +157,12 @@ export class Cluster {
   addDevice(id: NodeId): Peer {
     if (this.byId.has(id)) throw new Error(`device already exists: ${id}`);
     if (this.storage) this.stores.set(id, this.storage(id));
-    this.joiners.add(id);
-    this.byId.set(id, this.createPeer(id, 0));
+    const joined = this.createPeer(id, 0, true);
+    this.byId.set(id, joined);
+    // A device that is joining says so in its copies at once, so that one that restarts before it hears
+    // anything is still joining and not open to every device.
+    const copies = this.stores.get(id);
+    if (copies) saveChecklist(copies, joined.state, joined.frontier, joined.membership());
     this.network.register(id, (from, message) => this.peer(id).receive(from, message));
     // Its first greeting comes within one interval, like the first greetings of the devices the cluster began with.
     this.nextHello.set(id, this.network.now + Math.floor(this.random() * this.gossipEvery));

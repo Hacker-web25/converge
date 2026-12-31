@@ -20,7 +20,17 @@ import type { NodeId } from "./network";
 import { byCode } from "./order";
 import { parseTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
-import { admitDevice, emptyRoster, MAX_MEMBERS, membersOf, mergeRosters, rosterDigest, sameRoster, type Roster } from "./roster";
+import {
+  admitDevice,
+  emptyRoster,
+  MAX_MEMBERS,
+  membersOf,
+  mergeRosters,
+  rosterDigest,
+  sameRoster,
+  type Membership,
+  type Roster,
+} from "./roster";
 import { clearTombstones, dropTags } from "./tombstones";
 
 /**
@@ -350,6 +360,16 @@ export class Peer {
   /** True when the device is on this device's roster. With no argument, whether this device is on it. */
   isMember(device: NodeId = this.id): boolean {
     return this.roster.has(device);
+  }
+
+  /**
+   * What this device keeps about who counts, as a device saves it and starts from it again: its roster, and
+   * whether it is still waiting for one. Give the two to `PeerOptions.roster` and `PeerOptions.joining` and
+   * a new device is the one that was saved. A device that holds a roster is not waiting for one, so
+   * `joining` is false then, whatever the device was started with.
+   */
+  membership(): Membership {
+    return { roster: this.roster, joining: this.joining && this.roster.size === 0 };
   }
 
   /**
