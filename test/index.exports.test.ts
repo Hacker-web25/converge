@@ -12,6 +12,7 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(typeof converge.encodeSaved).toBe("function");
     expect(converge.VERSION).toBe(1);
     expect(converge.SAVED_VERSION).toBe(2);
+    expect(converge.ROSTER_VERSION).toBe(3);
   });
 
   it("has the default limit on views", () => {
@@ -39,6 +40,18 @@ describe("what the package exports for frontiers and the saved format", () => {
     }
     const joining: converge.Membership = { roster: converge.emptyRoster(), joining: true };
     expect(converge.mergeMemberships(converge.unmanaged(), joining).joining).toBe(true);
+  });
+
+  it("writes a document for a device that is joining that its own reader gives back with the membership", () => {
+    const text = converge.encodeSaved(converge.emptyChecklist(), converge.emptyFrontier(), {
+      roster: converge.emptyRoster(),
+      joining: true,
+    });
+    const read = converge.decodeChecklist(text);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.version).toBe(3);
+    expect(read.membership.joining).toBe(true);
   });
 
   it("writes a document that its own reader gives back with the frontier", () => {

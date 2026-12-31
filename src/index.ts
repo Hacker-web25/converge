@@ -18,7 +18,15 @@ export {
 export { Cluster, type ClusterOptions, type ClusterRefusal, type ClusterRefusedBy } from "./cluster";
 export { ClockDriftError, HybridClock, type ClockOptions, type WallClock } from "./clock";
 export { describeDuration } from "./duration";
-export { decodeChecklist, encodeChecklist, encodeSaved, SAVED_VERSION, VERSION, type DecodeResult } from "./codec";
+export {
+  decodeChecklist,
+  encodeChecklist,
+  encodeSaved,
+  ROSTER_VERSION,
+  SAVED_VERSION,
+  VERSION,
+  type DecodeResult,
+} from "./codec";
 export { canonicalForm, digestOf } from "./digest";
 export {
   covers,

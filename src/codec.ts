@@ -5,6 +5,15 @@ import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
 import { isTag, tagOf, type OrSetState } from "./orset";
+import {
+  canonicalMembership,
+  isUnmanaged,
+  membershipProblem,
+  membersOf,
+  readMembers,
+  unmanaged,
+  type Membership,
+} from "./roster";
 
 /** Names the kind of document, so a file of something else is not mistaken for a checklist. */
 export const FORMAT = "converge-checklist";
@@ -20,6 +29,14 @@ export const VERSION = 1;
  * stamp the device has held from each device. See `encodeSaved`.
  */
 export const SAVED_VERSION = 2;
+
+/**
+ * Version of the layout of what a device saves when it is managed, with a roster of the devices that
+ * count, or is joining and waiting for one. It is version 2 with the roster and whether the device is
+ * joining added. A device that is not managed does not need them and goes on writing version 2, so a page
+ * from before this version can still read what such a device saved. See `encodeSaved`.
+ */
+export const ROSTER_VERSION = 3;
 
 function encodeStamp(stamp: Hlc) {
   return { wall: stamp.wall, counter: stamp.counter, node: stamp.node };
@@ -72,18 +89,21 @@ function encodeBody(state: ChecklistState) {
 }
 
 /**
- * The digest of a saved document: a fingerprint of the checklist's digest and of the frontier,
- * so damage to either one shows.
+ * The digest of a saved document: a fingerprint of the checklist's digest and of the frontier, and for
+ * version 3 of the membership as well, so damage to any of them shows. A version 2 document has no membership.
  */
-function savedDigest(state: ChecklistState, frontier: Frontier): string {
-  return fingerprintOf(`${digestOf(state)}:${canonicalFrontier(frontier)}`);
+function savedDigest(state: ChecklistState, frontier: Frontier, membership?: Membership): string {
+  const parts = [digestOf(state), canonicalFrontier(frontier)];
+  if (membership) parts.push(canonicalMembership(membership));
+  return fingerprintOf(parts.join(":"));
 }
 
 /**
  * Write what a device saves: its checklist and its frontier, the newest stamp it has held from
- * each device. The frontier has to be at least as far on as the checklist, which it always is for
- * a device that keeps it up to date, and this throws a `RangeError` when it is not, because the
- * reader would refuse such a document.
+ * each device, and what it keeps about who counts (its `membership`, which is nobody and not joining
+ * for a device that is not managed). The frontier has to be at least as far on as the checklist, which it
+ * always is for a device that keeps it up to date, and this throws a `RangeError` when it is not, because the
+ * reader would refuse such a document. It throws the same for a membership that cannot be a device's.
  *
  * Layout, version 2: the same as version 1, with the frontier before the digest.
  *
@@ -95,14 +115,47 @@ function savedDigest(state: ChecklistState, frontier: Frontier): string {
  * The frontier has one stamp for each device, in order of the devices' names. Here the digest is
  * a fingerprint of the checklist's digest and the frontier together, so a change to either shows
  * up in it. Sync messages go on carrying the checklist alone, in version 1.
+ *
+ * Layout, version 3: version 2 with the roster and whether the device is joining, before the digest.
+ *
+ *   { "format": "converge-checklist", "version": 3,
+ *     "adds": ..., "removed": ..., "fields": ..., "frontier": ...,
+ *     "roster":  ["device name", ...],
+ *     "joining": true or false,
+ *     "digest":  "14 hex digits" }
+ *
+ * The roster is the names in code unit order, and it is empty only while the device is joining. A device
+ * that holds a roster is not joining. The digest now covers the membership too. Which of the two layouts is
+ * written is not a choice: a device that is not managed has nothing to put in the new keys and writes
+ * version 2, as it always did, and a device that is managed or joining writes version 3. So version 3
+ * always says something that version 2 cannot, and a page from before it can still read every copy
+ * that a device which is not managed saved.
  */
-export function encodeSaved(state: ChecklistState, frontier: Frontier): string {
+export function encodeSaved(
+  state: ChecklistState,
+  frontier: Frontier,
+  membership: Membership = unmanaged(),
+): string {
   if (!dominates(frontier, frontierOf(state))) {
     throw new RangeError("the frontier is behind a stamp in the checklist");
   }
+  const problem = membershipProblem(membership);
+  if (problem !== undefined) throw new RangeError(problem);
   const stamps = [...frontier.values()].sort((a, b) => byCode(a.node, b.node)).map(encodeStamp);
-  const digest = savedDigest(state, frontier);
-  return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
+  if (isUnmanaged(membership)) {
+    const digest = savedDigest(state, frontier);
+    return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
+  }
+  const digest = savedDigest(state, frontier, membership);
+  return JSON.stringify({
+    format: FORMAT,
+    version: ROSTER_VERSION,
+    ...encodeBody(state),
+    frontier: stamps,
+    roster: membersOf(membership.roster),
+    joining: membership.joining,
+    digest,
+  });
 }
 
 /**
@@ -115,6 +168,11 @@ export type DecodeResult =
       readonly state: ChecklistState;
       /** The newest stamp held from each device. Worked out from the checklist for a version 1 document, which has none. */
       readonly frontier: Frontier;
+      /**
+       * The roster the device held and whether it was joining. A device that is not managed is what
+       * versions 1 and 2 describe, so for those it is nobody and not joining.
+       */
+      readonly membership: Membership;
       readonly version: number;
     }
   | { readonly ok: false; readonly error: string };
@@ -123,6 +181,7 @@ export type DecodeResult =
 interface Document {
   readonly state: ChecklistState;
   readonly frontier: Frontier;
+  readonly membership: Membership;
   readonly version: number;
 }
 
@@ -211,9 +270,13 @@ function decodeRegister<T>(
   };
 }
 
-/** The keys of a version 1 document, and of a version 2 one, which has the frontier as well. */
+/**
+ * The keys of a version 1 document, of a version 2 one, which has the frontier as well, and of a
+ * version 3 one, which has the roster and whether the device is joining besides.
+ */
 const CHECKLIST_KEYS = ["format", "version", "adds", "removed", "fields", "digest"];
 const SAVED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "digest"];
+const ROSTER_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "roster", "joining", "digest"];
 
 /**
  * A frontier as `encodeSaved` writes it: stamps with one for each device, in order of the
@@ -242,16 +305,18 @@ function read(text: string): Document {
   }
 
   // The version decides which keys the document must have, so it is looked at first. Anything
-  // that is not version 2 is held to the keys of version 1, and refused for its version below.
-  const saved = isRecord(parsed) && parsed.version === SAVED_VERSION;
-  const doc = expectObject(parsed, "$", saved ? SAVED_KEYS : CHECKLIST_KEYS);
+  // that is not version 2 or 3 is held to the keys of version 1, and refused for its version below.
+  const wanted = isRecord(parsed) ? parsed.version : undefined;
+  const keys = wanted === ROSTER_VERSION ? ROSTER_KEYS : wanted === SAVED_VERSION ? SAVED_KEYS : CHECKLIST_KEYS;
+  const doc = expectObject(parsed, "$", keys);
   if (doc.format !== FORMAT) fail("$.format", `must be "${FORMAT}"`);
-  if (doc.version !== VERSION && doc.version !== SAVED_VERSION) {
+  if (doc.version !== VERSION && doc.version !== SAVED_VERSION && doc.version !== ROSTER_VERSION) {
     fail(
       "$.version",
-      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION} and ${SAVED_VERSION}`,
+      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}, ${SAVED_VERSION} and ${ROSTER_VERSION}`,
     );
   }
+  const saved = doc.version === SAVED_VERSION || doc.version === ROSTER_VERSION;
 
   const adds = new Map<string, string>();
   expectArray(doc.adds, "$.adds").forEach((entry, i) => {
@@ -310,13 +375,33 @@ function read(text: string): Document {
     }
   }
 
+  // Versions 1 and 2 are what a device that is not managed writes. Only version 3 has a membership,
+  // and it always holds something, since a device that holds nothing has no use for it.
+  let membership = unmanaged();
+  if (doc.version === ROSTER_VERSION) {
+    const members = readMembers(doc.roster);
+    if (!members.ok) fail("$.roster", members.error);
+    const joining = expectBoolean(doc.joining, "$.joining");
+    if (joining && members.roster.size > 0) fail("$.joining", "is true although the device holds a roster, so it is not joining");
+    if (!joining && members.roster.size === 0) {
+      fail("$.roster", "is empty and the device is not joining, so version 3 has nothing to say about it");
+    }
+    membership = { roster: members.roster, joining };
+  }
+
   // Checked last, so a document with a visible fault is told apart from one that
   // looks fine but no longer matches what was written (a flipped bit in a value).
   const written = expectString(doc.digest, "$.digest");
-  if ((saved ? savedDigest(state, frontier) : digestOf(state)) !== written) {
+  const expected =
+    doc.version === ROSTER_VERSION
+      ? savedDigest(state, frontier, membership)
+      : saved
+        ? savedDigest(state, frontier)
+        : digestOf(state);
+  if (expected !== written) {
     fail("$.digest", "does not match the content, so the copy is damaged");
   }
-  return { state, frontier, version: saved ? SAVED_VERSION : VERSION };
+  return { state, frontier, membership, version: doc.version as number };
 }
 
 /**
