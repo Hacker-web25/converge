@@ -2,6 +2,7 @@ import { emptyChecklist, mergeChecklists, type ChecklistState } from "./checklis
 import { decodeChecklist, encodeSaved } from "./codec";
 import { canonicalForm } from "./digest";
 import { emptyFrontier, frontierOf, mergeFrontiers, sameFrontier, type Frontier } from "./frontier";
+import { mergeMemberships, sameMembership, unmanaged, type Membership } from "./roster";
 import type { Store } from "./store";
 
 function needCopies(copies: readonly Store[]): void {
@@ -9,17 +10,20 @@ function needCopies(copies: readonly Store[]): void {
 }
 
 /** What a copy holds, if it holds a complete document that passes every check. */
-function readable(copy: Store): { state: ChecklistState; frontier: Frontier } | undefined {
+function readable(copy: Store): { state: ChecklistState; frontier: Frontier; membership: Membership } | undefined {
   const text = copy.read();
   if (text === undefined) return undefined;
   const decoded = decodeChecklist(text);
-  return decoded.ok ? { state: decoded.state, frontier: decoded.frontier } : undefined;
+  return decoded.ok ? { state: decoded.state, frontier: decoded.frontier, membership: decoded.membership } : undefined;
 }
 
 /**
- * Save a checklist and its frontier to every copy, one after the other. The frontier is the newest
- * stamp the device has held from each device, which can be further on than the checklist (see
- * `Frontier`). Without one, the frontier of the checklist is saved.
+ * Save a checklist, its frontier and what the device keeps about who counts to every copy, one after the
+ * other. The frontier is the newest stamp the device has held from each device, which can be further on than
+ * the checklist (see `Frontier`). Without one, the frontier of the checklist is saved. The membership is the
+ * roster the device holds and whether it is still waiting for one (see `Membership`), and a device that is
+ * not managed has none to give. A device that has a roster saves it with the list in the same document, so a
+ * roster that a device has told anyone of was in a copy before it was told, as a list is (see `Peer`).
  *
  * A store can be cut short by a crash part way through a write, leaving a
  * half-written document. Writing the copies strictly one at a time means a
@@ -34,8 +38,14 @@ function readable(copy: Store): { state: ChecklistState; frontier: Frontier } | 
  * copy holds and works out what the device has: everything the readable copies
  * hold together. Copies that are damaged, missing or behind are written first,
  * since they have nothing to lose, and the copies that are up to date are left
- * alone until those have been replaced. Copies in the same state keep the order
+ * alone until those have been replaced. A copy is behind when its list, its
+ * frontier or its membership is. Copies in the same state keep the order
  * they were given in. This reads and decodes every copy on each save.
+ *
+ * A save may not take anything off the roster a copy holds, or make a device that a copy says is joining look as
+ * if it never was: a device that forgot its roster would deal with everyone and take lists it must not take,
+ * and nothing else would show it. Such a save throws a `RangeError` and writes nothing. A device that holds
+ * what it loaded and only adds to it never meets this.
  *
  * If a write fails, the error is rethrown at once and the remaining copies are
  * left alone: the failed copy may now be damaged, and writing the next one too
@@ -49,18 +59,25 @@ export function saveChecklist(
   copies: readonly Store[],
   state: ChecklistState,
   frontier: Frontier = frontierOf(state),
+  membership: Membership = unmanaged(),
 ): void {
   needCopies(copies);
-  const text = encodeSaved(state, frontier);
+  const text = encodeSaved(state, frontier, membership);
   const held = copies.map(readable);
-  // What the device has is the checklist and the frontier, and a copy can be behind in either: a
-  // frontier can move on while the checklist stays the same, once data can be thrown away.
+  // What the device has is the checklist, the frontier and the membership, and a copy can be behind in
+  // any of them: a frontier can move on while the checklist stays the same, once data can be thrown away,
+  // and a roster can grow while neither changes.
   let newest = emptyChecklist();
   let newestFrontier = emptyFrontier();
+  let newestMembership = unmanaged();
   for (const copy of held) {
     if (!copy) continue;
     newest = mergeChecklists(newest, copy.state);
     newestFrontier = mergeFrontiers(newestFrontier, copy.frontier);
+    newestMembership = mergeMemberships(newestMembership, copy.membership);
+  }
+  if (!sameMembership(mergeMemberships(membership, newestMembership), membership)) {
+    throw new RangeError("the membership to save is behind what a copy holds, so saving it would forget the roster");
   }
   const target = canonicalForm(newest);
 
@@ -68,7 +85,11 @@ export function saveChecklist(
   const behind: Store[] = [];
   copies.forEach((copy, index) => {
     const holds = held[index];
-    const current = holds && canonicalForm(holds.state) === target && sameFrontier(holds.frontier, newestFrontier);
+    const current =
+      holds &&
+      canonicalForm(holds.state) === target &&
+      sameFrontier(holds.frontier, newestFrontier) &&
+      sameMembership(holds.membership, newestMembership);
     (current ? upToDate : behind).push(copy);
   });
   for (const copy of [...behind, ...upToDate]) copy.write(text);
@@ -101,6 +122,13 @@ export interface LoadResult {
    * frontier of its checklist.
    */
   readonly frontier: Frontier;
+  /**
+   * What the device kept about who counts, joined over every copy that could be read: the roster is
+   * the union of the copies' rosters, and the device is still joining only while that roster is empty
+   * and a copy says it was (see `mergeMemberships`). A copy saved before there were rosters, and one a
+   * device that is not managed saved, says nobody and not joining.
+   */
+  readonly membership: Membership;
   readonly outcome: LoadOutcome;
   /** One report per copy, in the order the copies were given. */
   readonly copies: readonly CopyReport[];
@@ -130,6 +158,7 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
   needCopies(copies);
   let state = emptyChecklist();
   let frontier = emptyFrontier();
+  let membership = unmanaged();
   const reports: CopyReport[] = [];
   const versions: (number | undefined)[] = [];
   for (const copy of copies) {
@@ -143,6 +172,7 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
     if (decoded.ok) {
       state = mergeChecklists(state, decoded.state);
       frontier = mergeFrontiers(frontier, decoded.frontier);
+      membership = mergeMemberships(membership, decoded.membership);
       reports.push({ status: "ok" });
       versions.push(decoded.version);
     } else {
@@ -154,5 +184,5 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
   const damaged = reports.filter((report) => report.status === "damaged").length;
   const outcome: LoadOutcome =
     good > 0 ? (damaged > 0 ? "recovered" : "ok") : damaged > 0 ? "unreadable" : "fresh";
-  return { state, frontier, outcome, copies: reports, versions };
+  return { state, frontier, membership, outcome, copies: reports, versions };
 }
