@@ -170,3 +170,64 @@ describe("a device that restarts from what it saved", () => {
     }
   });
 });
+
+describe("a device that writes while it is joining, and restarts", () => {
+  it("comes back still joining, with what it wrote, instead of refusing to start", () => {
+    const { cluster, stored } = setup(14);
+    cluster.found("a");
+    cluster.addDevice("b");
+    cluster.peer("b").add("tea");
+    expect(stored("b").membership.joining).toBe(true);
+    expect(stored("b").state.items.adds.size).toBe(1);
+    const restarted = cluster.restart("b", 0);
+    expect(restarted.membership().joining).toBe(true);
+    expect(texts(cluster, "b")).toEqual(["tea"]);
+  });
+
+  it("restarts again and again, and writes more in between", () => {
+    const { cluster } = setup(15);
+    cluster.found("a");
+    cluster.addDevice("b");
+    for (const word of ["tea", "jam", "rice"]) {
+      cluster.peer("b").add(word);
+      cluster.restart("b", 0);
+    }
+    expect(cluster.peer("b").membership().joining).toBe(true);
+    expect(texts(cluster, "b")).toEqual(["tea", "jam", "rice"]);
+  });
+
+  it("takes nothing from a device that does not count after the restart", () => {
+    const { cluster } = setup(16, ["a", "z"]);
+    cluster.found("a");
+    cluster.addDevice("b");
+    cluster.peer("b").add("tea");
+    cluster.peer("z").add("zed");
+    const restarted = cluster.restart("b", 0);
+    restarted.receive("z", { kind: "state", state: cluster.peer("z").state, reply: false });
+    expect(texts(cluster, "b")).toEqual(["tea"]);
+  });
+
+  it("is admitted after the restart, and then every device holds what the others and it wrote", () => {
+    const { cluster } = setup(17);
+    cluster.found("a");
+    cluster.peer("a").add("milk");
+    cluster.addDevice("b");
+    cluster.peer("b").add("tea");
+    cluster.restart("b", 0);
+    cluster.peer("a").admit("b");
+    cluster.run(3_000);
+    for (const id of ["a", "b"]) expect(texts(cluster, id).sort(), id).toEqual(["milk", "tea"]);
+    expect(cluster.peer("b").membership().joining).toBe(false);
+    expect(cluster.restart("b", 0).members()).toEqual(["a", "b"]);
+  });
+
+  it("still refuses a device that was never joining but holds a list under the name of one that is added", () => {
+    const { cluster, copies } = setup(18);
+    cluster.found("a");
+    // The copies under the name "b" hold a list from before, written by a device that was not joining.
+    const old = setup(19, ["b"]);
+    old.cluster.peer("b").add("old milk");
+    copies.set("b", old.copies.get("b") as TearingStore[]);
+    expect(() => cluster.addDevice("b")).toThrow(/starts with no list/);
+  });
+});

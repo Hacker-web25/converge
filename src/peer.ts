@@ -229,6 +229,14 @@ export interface PeerOptions {
    */
   readonly joining?: boolean;
   /**
+   * Say that the list in `state` is what this device wrote while it was joining, because it saved it and starts
+   * again. A device that is joining takes nothing, so everything in such a list is its own and new, and it can start
+   * from it. Without this a joining device that is given a list is refused. Only a device that saved its own
+   * writes while it was joining can say it: a list from anywhere else brings back what the others forgot.
+   * Ignored when the device is not joining.
+   */
+  readonly resuming?: boolean;
+  /**
    * Called with the new roster just before it replaces the current one, whether this device admitted
    * someone or took in a roster from another device. It is where a device saves the roster, and
    * the same rule holds as for `onChange`: a roster that was not passed to it is never put on a
@@ -249,7 +257,7 @@ export interface PeerOptions {
  * and what it does on a change, which whoever makes the peer looks after. A cluster or a
  * device takes these and hands them to every peer it makes.
  */
-export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange" | "roster" | "joining" | "onRoster">;
+export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange" | "roster" | "joining" | "resuming" | "onRoster">;
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
@@ -344,7 +352,7 @@ export class Peer {
       this.roster = options.roster;
     }
     this.joining = (options.joining ?? false) && this.roster.size === 0;
-    if (this.joining && (this.state.items.adds.size > 0 || this.state.fields.size > 0)) {
+    if (this.joining && !options.resuming && (this.state.items.adds.size > 0 || this.state.fields.size > 0)) {
       throw new RangeError("a device that is joining starts with no list: it would bring back what the others forgot");
     }
     this.frontier = mergeFrontiers(options.frontier ?? emptyFrontier(), frontierOf(this.state));

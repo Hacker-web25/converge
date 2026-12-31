@@ -107,7 +107,8 @@ export class Cluster {
    * (on top of the device's own skew), and a peer that saves to the device's
    * stores and starts from what they hold, if it has any: the list, the frontier, the roster, and whether
    * it is still joining. `joining` says that a device is being made to join a roster, which it is only the
-   * first time; after that what the copies say is what counts.
+   * first time; after that what the copies say is what counts. A device whose copies say it was joining
+   * may hold a list, since it can write before it is told the roster, and it starts from it.
    */
   private createPeer(id: NodeId, wallOffset: number, joining = false): Peer {
     const skew = this.skews[id] ?? 0;
@@ -142,6 +143,8 @@ export class Cluster {
       frontier: loaded.frontier,
       roster: membership.roster,
       joining: membership.joining,
+      // What a device wrote while it was joining is in its copies with the flag, and starts again from them.
+      resuming: loaded.membership.joining,
       onChange: (state, frontier) => saveChecklist(copies, state, frontier, (device as Peer).membership()),
       onRoster: (roster) => saveChecklist(copies, (device as Peer).state, (device as Peer).frontier, { roster, joining: false }),
     });

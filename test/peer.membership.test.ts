@@ -80,6 +80,66 @@ describe("Peer.membership", () => {
   });
 });
 
+describe("a device that was joining and wrote before it was told the roster", () => {
+  /** The list a device that is waiting for a roster holds after it wrote one item, the way it is saved. */
+  function waitingAndWritten() {
+    const first = peerAt("tablet", { joining: true });
+    first.add("tea");
+    return { first, state: first.state, frontier: first.frontier, saved: first.membership() };
+  }
+
+  it("is refused when it starts from a list and says nothing, as a device that was given a list from anywhere", () => {
+    const { state, saved } = waitingAndWritten();
+    expect(() => peerAt("tablet", { roster: saved.roster, joining: saved.joining, state })).toThrow(/starts with no list/);
+  });
+
+  it("starts from its list when it says it is resuming, and is still joining", () => {
+    const { first, state, frontier, saved } = waitingAndWritten();
+    const again = peerAt("tablet", { roster: saved.roster, joining: saved.joining, resuming: true, state, frontier });
+    expect(again.items().map((item) => item.text)).toEqual(["tea"]);
+    expect(sameMembership(again.membership(), saved)).toBe(true);
+    expect(again.membership().joining).toBe(true);
+    expect(again.rosterDigest()).toBe(first.rosterDigest());
+  });
+
+  it("still takes nothing from a device that does not count once it holds a list", () => {
+    const { state, frontier, saved } = waitingAndWritten();
+    const again = peerAt("tablet", { roster: saved.roster, joining: saved.joining, resuming: true, state, frontier });
+    const stranger = peerAt("zed");
+    stranger.add("zed's milk");
+    again.receive("zed", { kind: "state", state: stranger.state, reply: false });
+    expect(again.items().map((item) => item.text)).toEqual(["tea"]);
+  });
+
+  it("keeps what it wrote when it is told the roster and given the list", () => {
+    const { state, frontier, saved } = waitingAndWritten();
+    const again = peerAt("tablet", { roster: saved.roster, joining: saved.joining, resuming: true, state, frontier });
+    const phone = peerAt("phone");
+    phone.found();
+    phone.add("milk");
+    phone.admit("tablet");
+    again.receive("phone", { kind: "roster", roster: phone.roster, reply: false });
+    again.receive("phone", { kind: "state", state: phone.state, reply: false });
+    expect(again.membership().joining).toBe(false);
+    expect(again.items().map((item) => item.text).sort()).toEqual(["milk", "tea"]);
+  });
+
+  it("does nothing for a device that is not joining, and a device that holds a roster starts from its list as before", () => {
+    const { state, frontier } = waitingAndWritten();
+    const managed = peerAt("tablet", { roster: new Set(["phone", "tablet"]), resuming: true, state, frontier });
+    expect(managed.items().map((item) => item.text)).toEqual(["tea"]);
+    expect(managed.membership().joining).toBe(false);
+    const unmanaged = peerAt("tablet", { resuming: true, state, frontier });
+    expect(isUnmanaged(unmanaged.membership())).toBe(true);
+  });
+
+  it("does not make a device that is joining with an empty list any different", () => {
+    const again = peerAt("tablet", { joining: true, resuming: true });
+    expect(again.items()).toEqual([]);
+    expect(again.membership().joining).toBe(true);
+  });
+});
+
 describe("a roster that goes into saved copies as it takes effect", () => {
   /** A device that saves its roster to two copies as `onRoster` is called, and notes what the copies held when each message left it. */
   function savingPeer(id: string, options: PeerOptions = {}) {
