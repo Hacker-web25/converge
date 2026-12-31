@@ -54,16 +54,23 @@ export {
 } from "./peer";
 export {
   admitDevice,
+  canonicalMembership,
   canonicalRoster,
   emptyRoster,
+  isUnmanaged,
   MAX_MEMBER_NAME_LENGTH,
   MAX_MEMBERS,
   memberNameProblem,
+  membershipProblem,
   membersOf,
+  mergeMemberships,
   mergeRosters,
   readMembers,
   rosterDigest,
+  sameMembership,
   sameRoster,
+  unmanaged,
+  type Membership,
   type ReadMembers,
   type Roster,
 } from "./roster";

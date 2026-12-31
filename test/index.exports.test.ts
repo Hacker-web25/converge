@@ -33,6 +33,14 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(converge.MAX_MEMBER_NAME_LENGTH).toBe(100);
   });
 
+  it("has the functions that make and join what a device keeps about who counts", () => {
+    for (const name of ["unmanaged", "isUnmanaged", "membershipProblem", "mergeMemberships", "sameMembership", "canonicalMembership"]) {
+      expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
+    }
+    const joining: converge.Membership = { roster: converge.emptyRoster(), joining: true };
+    expect(converge.mergeMemberships(converge.unmanaged(), joining).joining).toBe(true);
+  });
+
   it("writes a document that its own reader gives back with the frontier", () => {
     const clock = new converge.HybridClock("phone", () => 1_000);
     const { state } = converge.addItem(converge.emptyChecklist(), clock, "milk");

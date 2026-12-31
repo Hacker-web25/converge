@@ -103,6 +103,73 @@ export function rosterDigest(roster: Roster): string {
 /** Digests already worked out, by roster object. A roster is never changed once made, so its digest never changes. */
 const digests = new WeakMap<Roster, string>();
 
+/**
+ * What a device keeps about who counts, apart from its list: the roster it holds, and whether it is still
+ * waiting for one. A device saves it with the list, so that a restart does not undo what the device learned.
+ * There are three kinds of device, and each is a `Membership`:
+ *
+ * - not managed: no roster, and not joining. It deals with everyone and counts nobody.
+ * - joining: no roster yet, and waiting for one that names it. It takes no list from any device.
+ * - managed: a roster. It deals only with the devices on it.
+ *
+ * A device that holds a roster is no longer waiting for one, so `joining` is never true together with a
+ * roster. Like a roster, a membership is never changed once made.
+ */
+export interface Membership {
+  readonly roster: Roster;
+  readonly joining: boolean;
+}
+
+/** The membership of a device that is not managed: nobody on the roster, and not waiting for one. */
+export function unmanaged(): Membership {
+  return { roster: emptyRoster(), joining: false };
+}
+
+/** True for a device that is not managed. A device that is only waiting for a roster is not one. */
+export function isUnmanaged(membership: Membership): boolean {
+  return membership.roster.size === 0 && !membership.joining;
+}
+
+/**
+ * Why this cannot be a device's membership, or undefined when it can: a roster with a device in it that has
+ * a name no device can have, a roster of more than `MAX_MEMBERS`, or a device that is joining and holds a roster.
+ */
+export function membershipProblem(membership: Membership): string | undefined {
+  if (membership.joining && membership.roster.size > 0) return "a device that holds a roster is not joining";
+  if (membership.roster.size > MAX_MEMBERS) return `a roster holds at most ${MAX_MEMBERS} devices`;
+  for (const device of membership.roster) {
+    const problem = memberNameProblem(device);
+    if (problem !== undefined) return problem;
+  }
+  return undefined;
+}
+
+/**
+ * Join what two copies of a device's membership say. The rosters are joined by union, and the device is
+ * still joining only while the joined roster is empty and either copy says it was: of two copies that
+ * differ, the one that holds a roster is the later, and the one that says joining is the more careful, so
+ * a device that is not sure stays careful until it holds a roster. The same answer in any order and however
+ * often it is repeated, like the merges it goes with, and `a` itself when `b` adds nothing to it.
+ */
+export function mergeMemberships(a: Membership, b: Membership): Membership {
+  const roster = mergeRosters(a.roster, b.roster);
+  const joining = (a.joining || b.joining) && roster.size === 0;
+  return roster === a.roster && joining === a.joining ? a : { roster, joining };
+}
+
+/** True when both memberships say the same: the same devices on the roster, in any order, and both joining or neither. */
+export function sameMembership(a: Membership, b: Membership): boolean {
+  return a.joining === b.joining && sameRoster(a.roster, b.roster);
+}
+
+/**
+ * A text form of a membership that is the same for memberships that say the same thing: the roster as
+ * `canonicalRoster` writes it, then whether the device is joining. A saved document's digest is worked out from it.
+ */
+export function canonicalMembership(membership: Membership): string {
+  return JSON.stringify([membersOf(membership.roster), membership.joining]);
+}
+
 /** What `readMembers` gives back: the roster, or the first thing wrong with the list. */
 export type ReadMembers = { readonly ok: true; readonly roster: Roster } | { readonly ok: false; readonly error: string };
 
