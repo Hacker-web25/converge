@@ -22,6 +22,8 @@ export interface Run {
   /** Admissions that a crash lost, and that were made again. */
   readonly lostAdmissions: number;
   readonly joins: number;
+  /** Items that a device wrote while it was waiting for a roster, and that were saved. */
+  readonly waitingWrites: readonly string[];
 }
 
 function randomSplit(random: () => number, ids: readonly string[]): string[][] {
@@ -43,15 +45,18 @@ function randomSplit(random: () => number, ids: readonly string[]): string[][] {
  * - no device is open: each is on a roster or waiting for one, whatever it went through;
  * - a roster only grows, over crashes too;
  * - a device that was waiting for a roster and had been told nothing is still waiting after a restart;
+ * - a device that restarts holds every item it held, and so does one that wrote while it was waiting;
  * - every name a device ever told another device is in its copies, so the copies hold what the device has said;
- * - a device that is on no roster holds no list.
+ * - a device that is on no roster holds nothing it did not write itself.
  *
- * At the end the network is healed, an admission that a crash lost is made again, and every device must hold the
- * same roster, which names all of them, and the same list.
+ * Devices that are waiting for a roster write too, at once or later, since a late joiner can. At the end the
+ * network is healed, an admission that a crash lost is made again, and every device must hold the same roster, which
+ * names all of them, and the same list, with everything that a device wrote while it was waiting.
  */
 export function simulate(seed: number, steps = 110): Run {
   const random = mulberry32(seed);
   const crashRandom = mulberry32(seed + 2);
+  const writeRandom = mulberry32(seed + 3);
   const copies = new Map<string, TearingStore[]>();
   const cluster = new Cluster(["a"], mulberry32(seed + 1), {
     dropRate: pick(random, [0, 0.2, 0.4]),
@@ -88,6 +93,9 @@ export function simulate(seed: number, steps = 110): Run {
   let lostAdmissions = 0;
   let joins = 0;
   const lost: { by: string; name: string }[] = [];
+  /** How many times a device tried to write while it was waiting for a roster, and the items that were saved. */
+  const wroteWhileWaiting = new Map<string, number>();
+  const waitingWrites: string[] = [];
 
   const ids = (): string[] => cluster.peers.map((peer) => peer.id);
   const members = (): Peer[] => cluster.peers.filter((peer) => peer.isMember());
@@ -99,7 +107,10 @@ export function simulate(seed: number, steps = 110): Run {
       const now = new Set(peer.members());
       for (const name of before) expect(now.has(name), `${where}: ${peer.id} lost ${name} from its roster`).toBe(true);
       everRoster.set(peer.id, now);
-      if (!peer.isMember()) expect(peer.state.fields.size, `${where}: ${peer.id} is on no roster and holds a list`).toBe(0);
+      if (!peer.isMember()) {
+        const own = wroteWhileWaiting.get(peer.id) ?? 0;
+        expect(peer.state.items.adds.size, `${where}: ${peer.id} is on no roster and holds more than it wrote`).toBeLessThanOrEqual(own);
+      }
       const saved = loadChecklist(copies.get(peer.id) as Store[]);
       expect(saved.outcome, `${where}: ${peer.id} has nothing readable`).not.toBe("unreadable");
       for (const name of told.get(peer.id) ?? []) {
@@ -119,6 +130,8 @@ export function simulate(seed: number, steps = 110): Run {
       expect(after.membership().joining || after.members().length > 0, `${id} was waiting for a roster and came back open`).toBe(true);
     }
     for (const name of before.members()) expect(after.members(), `${id} lost ${name} in a restart`).toContain(name);
+    const held = new Set(after.items().map((item) => item.id));
+    for (const item of before.items()) expect(held.has(item.id), `${id} lost "${item.text}" in a restart`).toBe(true);
     return after;
   };
 
@@ -139,6 +152,18 @@ export function simulate(seed: number, steps = 110): Run {
     }
   };
 
+  /** A device that is waiting for a roster writes an item, and a save of it may be cut short. */
+  const writeWhileWaiting = (id: string, step: number): void => {
+    wroteWhileWaiting.set(id, (wroteWhileWaiting.get(id) ?? 0) + 1);
+    let added: string | undefined;
+    const action = () => {
+      added = cluster.peer(id).add(`${pick(writeRandom, WORDS)} #${step} on ${id}`);
+    };
+    if (writeRandom() < 0.15) crashDuringSave(id, action, "edit");
+    else action();
+    if (added !== undefined) waitingWrites.push(added);
+  };
+
   cluster.found("a");
   for (let step = 0; step < steps; step++) {
     cluster.run(10 + randomInt(random, 50));
@@ -152,6 +177,8 @@ export function simulate(seed: number, steps = 110): Run {
       const via = pick(random, members()).id;
       cluster.addDevice(name);
       joins++;
+      // A device that is joining can write at once, before it has been told anything.
+      if (writeRandom() < 0.5) writeWhileWaiting(name, step);
       if (crashRandom() < 0.4) {
         // The admission is saved by a device that crashes in the middle of it.
         crashDuringSave(via, () => cluster.peer(via).admit(name), "roster");
@@ -174,6 +201,8 @@ export function simulate(seed: number, steps = 110): Run {
         recordChange(log, before, peer.state);
       }
     }
+    const waiting = cluster.peers.filter((peer) => peer.membership().joining);
+    if (waiting.length > 0 && writeRandom() < 0.3) writeWhileWaiting(pick(writeRandom, waiting).id, step);
     if (crashRandom() < 0.1) {
       const id = pick(crashRandom, ids());
       const others = ids().filter((other) => other !== id);
@@ -208,7 +237,7 @@ export function simulate(seed: number, steps = 110): Run {
     cluster.run(100);
     check(`seed ${seed}, settling at ${elapsed} ms`);
   }
-  return { cluster, settledAfterMs, restarts, tornSaves, tornRosterSaves, joiningRestarts, lostAdmissions, joins };
+  return { cluster, settledAfterMs, restarts, tornSaves, tornRosterSaves, joiningRestarts, lostAdmissions, joins, waitingWrites };
 }
 
 const SEEDS = 40;
@@ -226,6 +255,8 @@ describe("devices that join and crash while saving, over random histories", () =
         for (const peer of run.cluster.peers) {
           expect(peer.members(), `seed ${seed}: ${peer.id}`).toEqual(names);
           expect(peer.membership().joining, `seed ${seed}: ${peer.id}`).toBe(false);
+          const held = new Set(peer.items().map((item) => item.id));
+          for (const id of run.waitingWrites) expect(held.has(id), `seed ${seed}: ${peer.id} lost ${id}, written while a device was waiting`).toBe(true);
         }
       }
     },
@@ -254,6 +285,7 @@ describe("devices that join and crash while saving, over random histories", () =
     expect(sum((run) => run.tornRosterSaves)).toBeGreaterThan(SEEDS * 0.5);
     expect(sum((run) => run.joiningRestarts)).toBeGreaterThan(10);
     expect(sum((run) => run.lostAdmissions)).toBeGreaterThan(0);
+    expect(sum((run) => run.waitingWrites.length)).toBeGreaterThan(SEEDS);
   });
 
   it("repeat: a seed gives the same history twice", () => {
