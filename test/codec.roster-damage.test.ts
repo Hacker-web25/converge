@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import {
+  addItem,
+  emptyChecklist,
+  mergeChecklists,
+  removeItem,
+  restoreItem,
+  setDone,
+  setText,
+  type ChecklistState,
+} from "../src/checklist";
+import { HybridClock } from "../src/clock";
+import { decodeChecklist, encodeSaved } from "../src/codec";
+import { canonicalForm } from "../src/digest";
+import { frontierOf, observe, sameFrontier } from "../src/frontier";
+import { emptyRoster, sameMembership, type Membership } from "../src/roster";
+import { mulberry32, pick, randomInt } from "./helpers/prng";
+
+const SLOW_TEST_MS = 60_000;
+
+/** A checklist with a bit of everything, as in the version 1 and 2 damage tests. */
+function busyState(): ChecklistState {
+  const phone = new HybridClock("phone", () => 10_000);
+  const laptop = new HybridClock("laptop", () => 9_000);
+  const milk = addItem(emptyChecklist(), phone, "milk");
+  const eggs = addItem(milk.state, phone, 'eggs "free range"');
+  const bread = addItem(eggs.state, phone, "bread 🍞");
+  let onPhone = removeItem(setDone(bread.state, phone, milk.id, true), eggs.id);
+  onPhone = restoreItem(onPhone, phone, eggs.id);
+  onPhone = removeItem(onPhone, bread.id);
+  const onLaptop = setText(mergeChecklists(emptyChecklist(), bread.state), laptop, bread.id, "rye bread");
+  return mergeChecklists(onPhone, onLaptop);
+}
+
+const original = busyState();
+const originalFrontier = observe(
+  observe(frontierOf(original), { wall: 12_000, counter: 7, node: "laptop" }),
+  { wall: 11_000, counter: 0, node: "tablet" },
+);
+const originalMembership: Membership = { roster: new Set(["laptop", "phone", "tablet"]), joining: false };
+const text = encodeSaved(original, originalFrontier, originalMembership);
+const originalForm = canonicalForm(original);
+
+/**
+ * Run the decoder on damaged text. Whatever it accepts must be exactly the original: the checklist, the
+ * frontier and the membership, so a device never comes back with a roster it did not save.
+ */
+function acceptedOnlyIfUnchanged(damagedText: string, label: string): boolean {
+  const result = decodeChecklist(damagedText);
+  if (!result.ok) return false;
+  expect(canonicalForm(result.state), label).toBe(originalForm);
+  expect(sameFrontier(result.frontier, originalFrontier), label).toBe(true);
+  expect(sameMembership(result.membership, originalMembership), label).toBe(true);
+  return true;
+}
+
+describe("a stored version 3 copy that was cut short", () => {
+  it("is refused at every possible length", () => {
+    expect(text.length).toBeGreaterThan(600);
+    for (let length = 0; length < text.length; length++) {
+      expect(decodeChecklist(text.slice(0, length)).ok, `cut at ${length} of ${text.length}`).toBe(false);
+    }
+  });
+
+  it("is refused when the missing part was filled in with zeros or other junk", () => {
+    for (let length = 0; length < text.length; length += 3) {
+      for (const filler of ["\u0000".repeat(8), " ".repeat(8) + "?", "}", "]}", '"joining":false}']) {
+        const candidate = text.slice(0, length) + filler;
+        if (candidate === text) continue;
+        expect(decodeChecklist(candidate).ok, `cut at ${length}, filled with ${JSON.stringify(filler)}`).toBe(false);
+      }
+    }
+  });
+
+  it("is refused at every length for a device that is joining too", () => {
+    const joining = encodeSaved(emptyChecklist(), frontierOf(emptyChecklist()), { roster: emptyRoster(), joining: true });
+    for (let length = 0; length < joining.length; length++) {
+      expect(decodeChecklist(joining.slice(0, length)).ok, `cut at ${length} of ${joining.length}`).toBe(false);
+    }
+  });
+});
+
+describe("a stored version 3 copy with damaged characters", () => {
+  it(
+    "is refused unless the change leaves the checklist, the frontier and the membership exactly as they were",
+    () => {
+      const replacements = ["0", "1", "9", "a", "z", " ", '"', "{", "}", "[", "]", ",", ":", "\\", "\u0000"];
+      let tried = 0;
+      let accepted = 0;
+      for (let i = 0; i < text.length; i++) {
+        const candidates = [
+          ...replacements,
+          ...[1, 2, 4, 8, 16, 32, 64].map((bit) => String.fromCharCode(text.charCodeAt(i) ^ bit)),
+        ];
+        for (const replacement of candidates) {
+          if (replacement === text.charAt(i)) continue;
+          tried++;
+          if (acceptedOnlyIfUnchanged(text.slice(0, i) + replacement + text.slice(i + 1), `char ${i} -> ${JSON.stringify(replacement)}`)) {
+            accepted++;
+          }
+        }
+      }
+      expect(tried).toBeGreaterThan(18_000);
+      expect(accepted / tried).toBeLessThan(0.01);
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    "is refused when it is the roster or the joining flag that was damaged, character by character",
+    () => {
+      const from = text.indexOf('"roster"');
+      const to = text.indexOf('"digest"');
+      expect(from).toBeGreaterThan(0);
+      expect(to).toBeGreaterThan(from);
+      let tried = 0;
+      for (let i = from; i < to; i++) {
+        for (const replacement of ["0", "1", "9", "a", "x", "t", "f", "-", ".", ",", '"', "[", "]"]) {
+          if (replacement === text.charAt(i)) continue;
+          tried++;
+          expect(acceptedOnlyIfUnchanged(text.slice(0, i) + replacement + text.slice(i + 1), `membership char ${i}`), `char ${i} -> ${replacement}`).toBe(false);
+        }
+      }
+      expect(tried).toBeGreaterThan(200);
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    "is refused when two characters are swapped or a character is dropped or doubled",
+    () => {
+      for (let i = 0; i + 1 < text.length; i++) {
+        const swapped = text.slice(0, i) + text.charAt(i + 1) + text.charAt(i) + text.slice(i + 2);
+        const dropped = text.slice(0, i) + text.slice(i + 1);
+        const doubled = text.slice(0, i) + text.charAt(i) + text.slice(i);
+        for (const [name, damaged] of [["swap", swapped], ["drop", dropped], ["double", doubled]] as const) {
+          acceptedOnlyIfUnchanged(damaged, `${name} at ${i}`);
+        }
+      }
+    },
+    SLOW_TEST_MS,
+  );
+});
+
+describe("version 3 text that was never a checklist", () => {
+  it("is refused when it is random JSON with the keys of a version 3 document", () => {
+    const random = mulberry32(78);
+    function randomJson(depth: number): unknown {
+      const kind = randomInt(random, depth > 3 ? 5 : 7);
+      switch (kind) {
+        case 0: return null;
+        case 1: return random() < 0.5;
+        case 2: return pick(random, [0, 1, -1, 1.5, 2 ** 53, 1e308, Number.MAX_SAFE_INTEGER]);
+        case 3: return pick(random, ["", "milk", "1:0:a", "converge-checklist", "__proto__", "*"]);
+        case 4: return pick(random, ["x", "y"]);
+        case 5: return Array.from({ length: randomInt(random, 4) }, () => randomJson(depth + 1));
+        default: {
+          const object: Record<string, unknown> = {};
+          for (let i = randomInt(random, 4); i > 0; i--) {
+            object[pick(random, ["wall", "counter", "node", "roster", "joining", "digest", "__proto__", "k"])] = randomJson(depth + 1);
+          }
+          return object;
+        }
+      }
+    }
+    for (let n = 0; n < 3_000; n++) {
+      const doc = {
+        format: "converge-checklist",
+        version: 3,
+        adds: [],
+        removed: [],
+        fields: [],
+        frontier: [],
+        roster: randomJson(0),
+        joining: randomJson(0),
+        digest: randomJson(0),
+      };
+      expect(decodeChecklist(JSON.stringify(doc)).ok, `json ${n}`).toBe(false);
+    }
+  });
+
+  it("is refused when it is a real document with random parts replaced by random values", () => {
+    const random = mulberry32(4343);
+    for (let n = 0; n < 3_000; n++) {
+      const doc = JSON.parse(text) as unknown;
+      let node: any = doc;
+      for (let step = randomInt(random, 6); step > 0 && typeof node === "object" && node !== null; step--) {
+        const keys = Object.keys(node);
+        if (keys.length === 0) break;
+        const key = pick(random, keys);
+        if (typeof node[key] !== "object" || node[key] === null) break;
+        node = node[key];
+      }
+      const keys = typeof node === "object" && node !== null ? Object.keys(node) : [];
+      if (keys.length === 0) continue;
+      const key = pick(random, keys);
+      node[key] = pick(random, [null, 0, -1, 1.5, "", "x", true, false, [], {}, [1, 2], ["a"], { a: 1 }]);
+      acceptedOnlyIfUnchanged(JSON.stringify(doc), `replacement ${n}`);
+    }
+  });
+
+  it("is refused when the roster and the flag are replaced by every pair of the values that could be written", () => {
+    const rosters = [[], ["a"], ["a", "b"], ["b", "a"], ["laptop", "phone", "tablet"], ["laptop", "phone"], ["*"], [""], "phone", null];
+    const flags = [true, false, null, "true", 0];
+    let accepted = 0;
+    for (const roster of rosters) {
+      for (const joining of flags) {
+        const doc = JSON.parse(text);
+        doc.roster = roster;
+        doc.joining = joining;
+        if (acceptedOnlyIfUnchanged(JSON.stringify(doc), `${JSON.stringify(roster)} with ${JSON.stringify(joining)}`)) accepted++;
+      }
+    }
+    // Exactly one of the pairs is the document itself.
+    expect(accepted).toBe(1);
+  });
+});
