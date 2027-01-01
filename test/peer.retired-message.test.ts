@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HybridClock } from "../src/clock";
 import { Peer, type PeerOptions, type SyncMessage } from "../src/peer";
-import { membersOf, type Roster } from "../src/roster";
+import { MAX_MEMBERS, membersOf, type Roster } from "../src/roster";
 
 interface Sent {
   readonly to: string;
@@ -151,5 +151,24 @@ describe("answering a roster, with retired devices", () => {
     peer.admit("laptop");
     expect(sent).toHaveLength(1);
     expect("retired" in (sent[0]?.message as object)).toBe(false);
+  });
+});
+
+describe("the limit on a roster, with retired devices on it", () => {
+  const names = (count: number) => Array.from({ length: count }, (_, i) => `d${String(i).padStart(3, "0")}`);
+
+  it(`takes a roster of exactly ${MAX_MEMBERS} devices, some of them retired, and not one that names another`, () => {
+    const { peer } = peerAt("d000");
+    const full = roster(...names(MAX_MEMBERS));
+    peer.receive("d000", message(full, roster("d001", "d002")));
+    expect(peer.roster.size).toBe(MAX_MEMBERS);
+    expect(peer.retiredDevices()).toEqual(["d001", "d002"]);
+    // One more name would pass the limit, and the retirement that comes with it is not taken either.
+    peer.receive("d000", message(roster(...names(MAX_MEMBERS), "e000"), roster("d003", "e000")));
+    expect(peer.roster.size).toBe(MAX_MEMBERS);
+    expect(peer.retiredDevices()).toEqual(["d001", "d002"]);
+    // A retirement that fits is taken on a roster that is as big as it may be.
+    peer.receive("d000", message(full, roster("d003")));
+    expect(peer.retiredDevices()).toEqual(["d001", "d002", "d003"]);
   });
 });
