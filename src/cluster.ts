@@ -142,11 +142,14 @@ export class Cluster {
       state: loaded.state,
       frontier: loaded.frontier,
       roster: membership.roster,
+      ...(membership.retired === undefined ? {} : { retired: membership.retired }),
       joining: membership.joining,
       // What a device wrote while it was joining is in its copies with the flag, and starts again from them.
       resuming: loaded.membership.joining,
       onChange: (state, frontier) => saveChecklist(copies, state, frontier, (device as Peer).membership()),
-      onRoster: (roster) => saveChecklist(copies, (device as Peer).state, (device as Peer).frontier, { roster, joining: false }),
+      // The devices retired are saved with the roster, so a device that restarts still turns a retired one away.
+      onRoster: (roster, retired) =>
+        saveChecklist(copies, (device as Peer).state, (device as Peer).frontier, retired.size === 0 ? { roster, joining: false } : { roster, joining: false, retired }),
     });
     device = made;
     return made;
@@ -181,6 +184,15 @@ export class Cluster {
     const joined = this.addDevice(id);
     this.peer(via).admit(id);
     return joined;
+  }
+
+  /**
+   * Have `by`, a device that counts, retire `device`: it stops counting on `by` and on every device that hears of it,
+   * for good (`Peer.retire`). It is how a device that will not come back stops holding up the forgetting of removals.
+   * The retired device need not be running, and is not asked. Returns false when it was retired already.
+   */
+  retire(by: NodeId, device: NodeId): boolean {
+    return this.peer(by).retire(device);
   }
 
   /** Make `id` the first device on a roster, which it then holds alone (`Peer.found`). */
