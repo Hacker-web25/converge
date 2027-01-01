@@ -51,6 +51,38 @@ export function admitDevice(roster: Roster, device: NodeId): Roster {
 }
 
 /**
+ * Take a device off the devices that count, for good. The devices that were retired are a second set of names,
+ * kept beside the roster, that only ever grows and is joined by union like the roster is, and a device counts
+ * while it is on the roster and not in that set. So a name that is retired cannot be put back: a set that
+ * only grows can add a name to the retired ones, and nothing can take it out. That is the point. A device that
+ * is retired is waited for no longer, so the others may forget removals that it never showed it held, and if it
+ * came back with an add that they forgot the removal of, it would bring the item back. It has to be kept out.
+ *
+ * Gives back the retired set with the device in it, or that same set when the device is already in it. Only a
+ * device that is on the roster can be retired, so a name that was mistyped retires nobody.
+ */
+export function retireDevice(roster: Roster, retired: Roster, device: NodeId): Roster {
+  if (!roster.has(device)) throw new RangeError(`${device} is not on the roster, so it cannot be retired`);
+  if (retired.has(device)) return retired;
+  return new Set([...retired, device]);
+}
+
+/**
+ * The devices that count: the ones on the roster that have not been retired. It is the roster itself when
+ * nobody on it was retired, so what was worked out from the roster is not worked out again. A retired name that
+ * is not on the roster takes nothing off it.
+ */
+export function countingRoster(roster: Roster, retired: Roster): Roster {
+  let counting: Set<NodeId> | undefined;
+  for (const device of retired) {
+    if (!roster.has(device)) continue;
+    counting ??= new Set(roster);
+    counting.delete(device);
+  }
+  return counting ?? roster;
+}
+
+/**
  * Join two rosters: every device either holds. The same answer in any order and however often it is
  * repeated, like the merges it goes with, and `a` itself when `b` adds nothing to it. It is not bounded
  * by `MAX_MEMBERS`; a device that takes rosters from others checks the size before it takes one.
