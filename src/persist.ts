@@ -42,10 +42,11 @@ function readable(copy: Store): { state: ChecklistState; frontier: Frontier; mem
  * frontier or its membership is. Copies in the same state keep the order
  * they were given in. This reads and decodes every copy on each save.
  *
- * A save may not take anything off the roster a copy holds, or make a device that a copy says is joining look as
- * if it never was: a device that forgot its roster would deal with everyone and take lists it must not take,
- * and nothing else would show it. Such a save throws a `RangeError` and writes nothing. A device that holds
- * what it loaded and only adds to it never meets this.
+ * A save may not take anything off the roster a copy holds, make a device that a copy says is joining look as
+ * if it never was, or make a device that a copy retired count again: a device that forgot its roster would deal
+ * with everyone and take lists it must not take, one that forgot a retirement would wait for a device that the
+ * others stopped waiting for, and nothing else would show either. Such a save throws a `RangeError` and writes
+ * nothing. A device that holds what it loaded and only adds to it never meets this.
  *
  * If a write fails, the error is rethrown at once and the remaining copies are
  * left alone: the failed copy may now be damaged, and writing the next one too
@@ -77,7 +78,9 @@ export function saveChecklist(
     newestMembership = mergeMemberships(newestMembership, copy.membership);
   }
   if (!sameMembership(mergeMemberships(membership, newestMembership), membership)) {
-    throw new RangeError("the membership to save is behind what a copy holds, so saving it would forget the roster");
+    throw new RangeError(
+      "the membership to save is behind what a copy holds, so saving it would forget the roster or make a retired device count again",
+    );
   }
   const target = canonicalForm(newest);
 
