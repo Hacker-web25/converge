@@ -146,10 +146,20 @@ const digests = new WeakMap<Roster, string>();
  *
  * A device that holds a roster is no longer waiting for one, so `joining` is never true together with a
  * roster. Like a roster, a membership is never changed once made.
+ *
+ * A managed device may also have retired some of the devices on its roster (see `retireDevice`). They are named in
+ * `retired`, which is left off when nobody was retired, so a membership that retired nobody is what it always
+ * was, in memory and as text. A device counts while it is on the roster and not retired.
  */
 export interface Membership {
   readonly roster: Roster;
   readonly joining: boolean;
+  readonly retired?: Roster;
+}
+
+/** The devices a membership retired: nobody when it says nothing of them. */
+export function retiredOf(membership: Membership): Roster {
+  return membership.retired ?? emptyRoster();
 }
 
 /** The membership of a device that is not managed: nobody on the roster, and not waiting for one. */
@@ -164,7 +174,8 @@ export function isUnmanaged(membership: Membership): boolean {
 
 /**
  * Why this cannot be a device's membership, or undefined when it can: a roster with a device in it that has
- * a name no device can have, a roster of more than `MAX_MEMBERS`, or a device that is joining and holds a roster.
+ * a name no device can have, a roster of more than `MAX_MEMBERS`, a device that is joining and holds a roster, or a
+ * retired device that is not on the roster.
  */
 export function membershipProblem(membership: Membership): string | undefined {
   if (membership.joining && membership.roster.size > 0) return "a device that holds a roster is not joining";
@@ -173,6 +184,9 @@ export function membershipProblem(membership: Membership): string | undefined {
     const problem = memberNameProblem(device);
     if (problem !== undefined) return problem;
   }
+  for (const device of retiredOf(membership)) {
+    if (!membership.roster.has(device)) return `${device} is retired, and only a device on the roster can be`;
+  }
   return undefined;
 }
 
@@ -180,26 +194,45 @@ export function membershipProblem(membership: Membership): string | undefined {
  * Join what two copies of a device's membership say. The rosters are joined by union, and the device is
  * still joining only while the joined roster is empty and either copy says it was: of two copies that
  * differ, the one that holds a roster is the later, and the one that says joining is the more careful, so
- * a device that is not sure stays careful until it holds a roster. The same answer in any order and however
- * often it is repeated, like the merges it goes with, and `a` itself when `b` adds nothing to it.
+ * a device that is not sure stays careful until it holds a roster. The retired devices are joined by union too,
+ * so a device that one copy retired is retired in the result, and no copy can make it count again. The same
+ * answer in any order and however often it is repeated, like the merges it goes with, and `a` itself when `b`
+ * adds nothing to it.
  */
 export function mergeMemberships(a: Membership, b: Membership): Membership {
   const roster = mergeRosters(a.roster, b.roster);
+  const retired = mergeRetired(a.retired, b.retired);
   const joining = (a.joining || b.joining) && roster.size === 0;
-  return roster === a.roster && joining === a.joining ? a : { roster, joining };
+  if (roster === a.roster && retired === a.retired && joining === a.joining) return a;
+  return retired === undefined ? { roster, joining } : { roster, joining, retired };
 }
 
-/** True when both memberships say the same: the same devices on the roster, in any order, and both joining or neither. */
+/** The retired devices of two memberships, joined, or undefined when neither retired anybody. It is `a` when `b` adds nothing. */
+function mergeRetired(a: Roster | undefined, b: Roster | undefined): Roster | undefined {
+  if (b === undefined || b.size === 0) return a;
+  if (a === undefined) return b;
+  return mergeRosters(a, b);
+}
+
+/**
+ * True when both memberships say the same: the same devices on the roster and retired, in any order, and both
+ * joining or neither.
+ */
 export function sameMembership(a: Membership, b: Membership): boolean {
-  return a.joining === b.joining && sameRoster(a.roster, b.roster);
+  return a.joining === b.joining && sameRoster(a.roster, b.roster) && sameRoster(retiredOf(a), retiredOf(b));
 }
 
 /**
  * A text form of a membership that is the same for memberships that say the same thing: the roster as
- * `canonicalRoster` writes it, then whether the device is joining. A saved document's digest is worked out from it.
+ * `canonicalRoster` writes it, then whether the device is joining, then the retired devices, sorted, when there
+ * are any. A membership that retired nobody is written as it always was, so what was pinned is unchanged. A
+ * saved document's digest is worked out from it.
  */
 export function canonicalMembership(membership: Membership): string {
-  return JSON.stringify([membersOf(membership.roster), membership.joining]);
+  const retired = retiredOf(membership);
+  const parts: unknown[] = [membersOf(membership.roster), membership.joining];
+  if (retired.size > 0) parts.push(membersOf(retired));
+  return JSON.stringify(parts);
 }
 
 /** What `readMembers` gives back: the roster, or the first thing wrong with the list. */
