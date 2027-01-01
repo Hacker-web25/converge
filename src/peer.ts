@@ -65,11 +65,12 @@ import { clearTombstones, dropTags } from "./tombstones";
  *   `Peer.clear`), naming the tags. The receiver learns from it that the sender held the removal,
  *   which a device that has not forgotten the removal yet needs to know, since the sender no longer
  *   holds anything that would show it. It asks for nothing and is never answered.
- * - `roster` carries the devices the sender counts (see `Peer.roster`). The receiver joins it to its own
- *   when the sender is a device it counts, or when it has no roster at all and must start somewhere. When
- *   `reply` is true the sender also wants the receiver's roster back, and gets it if it differs. A roster
- *   is only names, so the whole of it is sent every time, and joining one is safe to repeat and to do in
- *   any order, which is why a lost or doubled message needs nothing done about it.
+ * - `roster` carries every device the sender has admitted (see `Peer.roster`), and in `retired`, when it has
+ *   retired any, the ones on it that no longer count. The receiver joins both to its own when the sender is a
+ *   device it counts, or when it has no roster at all and must start somewhere. When `reply` is true the sender
+ *   also wants the receiver's roster back, and gets it if it differs. A roster is only names, so the whole of it
+ *   is sent every time, and joining one is safe to repeat and to do in any order, which is why a lost or doubled
+ *   message needs nothing done about it.
  *
  * A device that has a roster puts the fingerprint of it on each `hello`, `state`, `summary`, `slice` and
  * `cleared` it sends (`rosterDigest`). It says which devices the sender counts at the moment it says what it
@@ -79,7 +80,7 @@ export type SyncMessage =
   | { readonly kind: "hello"; readonly digest: string; readonly rosterDigest?: string }
   | { readonly kind: "refused"; readonly aheadBy: number; readonly limit: number }
   | { readonly kind: "cleared"; readonly tags: readonly string[]; readonly rosterDigest?: string }
-  | { readonly kind: "roster"; readonly roster: Roster; readonly reply: boolean }
+  | { readonly kind: "roster"; readonly roster: Roster; readonly reply: boolean; readonly retired?: Roster }
   | { readonly kind: "state"; readonly state: ChecklistState; readonly reply: boolean; readonly rosterDigest?: string }
   | {
       readonly kind: "summary";
@@ -455,13 +456,21 @@ export class Peer {
   }
 
   /**
-   * Tell every device on the roster, the new one included, what the roster is. The roster is saved before it is
-   * sent (see `commitRoster`). A message that is lost is made up for by a greeting, so nothing waits for an answer.
+   * Tell every device on the roster, the new one and the retired ones included, what the roster is. The roster is
+   * saved before it is sent (see `commitRoster`). A message that is lost is made up for by a greeting, so nothing
+   * waits for an answer.
    */
   private announceRoster(): void {
     for (const device of membersOf(this.roster)) {
-      if (device !== this.id) this.send(device, { kind: "roster", roster: this.roster, reply: false });
+      if (device !== this.id) this.send(device, this.rosterMessage(false));
     }
+  }
+
+  /** The message that tells what this device holds of the roster: every device, and the retired ones when there are any. */
+  private rosterMessage(reply: boolean): SyncMessage {
+    return this.retired.size === 0
+      ? { kind: "roster", roster: this.roster, reply }
+      : { kind: "roster", roster: this.roster, reply, retired: this.retired };
   }
 
   /**
@@ -797,20 +806,28 @@ export class Peer {
         }
         return;
       case "roster":
-        this.onRosterMessage(from, message.roster, message.reply);
+        this.onRosterMessage(from, message.roster, message.retired, message.reply);
         return;
     }
   }
 
-  private onRosterMessage(from: NodeId, theirs: Roster, reply: boolean): void {
-    // A roster is believed from a device that counts. A device with no roster has to start from somewhere, so it takes
-    // the first it is sent, from anyone. One that would grow the roster past the limit is not taken.
+  private onRosterMessage(from: NodeId, theirs: Roster, theirRetired: Roster | undefined, reply: boolean): void {
+    // A roster is believed from a device on it. A device with no roster has to start from somewhere, so it takes
+    // the first it is sent, from anyone. One that would grow the roster past the limit is not taken, and nor is
+    // one that retires a device it does not name, which no device sends.
     if (this.roster.size === 0 || this.roster.has(from)) {
       const merged = mergeRosters(this.roster, theirs);
-      if (merged !== this.roster && merged.size <= MAX_MEMBERS) this.commitRoster(merged, this.retired);
+      const retired = theirRetired === undefined ? this.retired : mergeRosters(this.retired, theirRetired);
+      const fits = retired === this.retired || [...retired].every((device) => merged.has(device));
+      if ((merged !== this.roster || retired !== this.retired) && merged.size <= MAX_MEMBERS && fits) {
+        this.commitRoster(merged, retired);
+      }
     }
-    // The sender asked for this device's roster, and it only gets one if it lacks something: an answer is never answered.
-    if (reply && !sameRoster(this.roster, theirs)) this.send(from, { kind: "roster", roster: this.roster, reply: false });
+    // The sender asked for this device's roster, and it only gets one if it lacks something, a retirement included:
+    // an answer is never answered.
+    if (reply && !(sameRoster(this.roster, theirs) && sameRoster(this.retired, theirRetired ?? emptyRoster()))) {
+      this.send(from, this.rosterMessage(false));
+    }
   }
 
   private onHello(from: NodeId, digest: string, theirRoster: string | undefined): void {
@@ -819,7 +836,7 @@ export class Peer {
     // differ. Each asks the other for its roster, and each joins what it is sent, so they end up counting the
     // same devices. It costs nothing while they agree, which is nearly always.
     if (!rostersAgree) {
-      this.send(from, { kind: "roster", roster: this.roster, reply: true });
+      this.send(from, this.rosterMessage(true));
     }
     if (!this.dealsWith(from)) {
       // A device that does not count is told who does, above, and given nothing of the list. If it wants to
