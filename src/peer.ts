@@ -28,6 +28,7 @@ import {
   membersOf,
   membershipProblem,
   mergeRosters,
+  retireDevice,
   rosterDigest,
   sameRoster,
   type Membership,
@@ -448,9 +449,37 @@ export class Peer {
    */
   admit(device: NodeId): boolean {
     if (!this.roster.has(this.id)) throw new Error(`${this.id} is not on the roster, so it cannot admit ${device}`);
+    if (this.retired.has(device)) throw new RangeError(`${device} was retired, and a retired device cannot be admitted again`);
     const next = admitDevice(this.roster, device);
     if (next === this.roster) return false;
     this.commitRoster(next, this.retired);
+    this.announceRoster();
+    return true;
+  }
+
+  /**
+   * Retire a device: it stops counting, for good, and this device and the ones that hear of it stop waiting for it
+   * before they forget a removal. It is how a device that never comes back, a tab that closed for good or a phone
+   * that was lost, stops holding every removal up. Only a device that counts can retire one, and only a device that
+   * is on the roster can be retired. Returns false when the device was retired already. A device cannot retire itself.
+   *
+   * It cannot be undone, and that is what makes forgetting safe. A device that is retired is not waited for, so
+   * the others may forget a removal that it never showed it held, and if it came back holding the add the removal
+   * covers it would bring the item back on every device that forgot it. So it is kept out instead: a retired
+   * name cannot be admitted again (see `admit`), and a device that counts gives a retired device no list and
+   * takes none from it, whether it is sent at once or after a restart, since the retirement is saved with the
+   * roster. Whoever calls this decides that the device is gone, and nothing here checks it: a device that is retired
+   * while it is still in use is cut off from the others, and has to start again under another name.
+   *
+   * The roster and the retired devices are saved before they are sent (see `PeerOptions.onRoster`), and are sent to
+   * every device on the roster, the retired one included, so that it learns why it hears nothing.
+   */
+  retire(device: NodeId): boolean {
+    if (!this.counting.has(this.id)) throw new Error(`${this.id} does not count, so it cannot retire ${device}`);
+    if (device === this.id) throw new RangeError(`${this.id} cannot retire itself`);
+    const next = retireDevice(this.roster, this.retired, device);
+    if (next === this.retired) return false;
+    this.commitRoster(this.roster, next);
     this.announceRoster();
     return true;
   }
