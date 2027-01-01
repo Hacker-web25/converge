@@ -3,7 +3,7 @@ import { decodeChecklist, encodeChecklist } from "../codec";
 import { byCode } from "../order";
 import { isTag } from "../orset";
 import { MAX_NOTICE_TAGS, type SyncMessage } from "../peer";
-import { membersOf, readMembers } from "../roster";
+import { membersOf, membershipProblem, readMembers } from "../roster";
 
 /** Names the kind of text, so something else is not mistaken for a sync message. */
 export const WIRE_FORMAT = "converge-sync";
@@ -76,6 +76,14 @@ export interface Envelope {
  *   { "format": "converge-sync", "version": 1, "from": id, "to": id or "*",
  *     "kind": "roster", "reply": true or false, "members": [name, ...] }
  *
+ * and, when some of the devices it counts out were retired, the retired ones after the members, again in order:
+ *
+ *   { ..., "kind": "roster", "reply": true or false, "members": [name, ...], "retired": [name, ...] }
+ *
+ * `retired` is left off when nobody was retired and is never empty when it is there, so a roster that retires no
+ * device is the text it was before devices could be retired, and a name in it is one of the members. A page from
+ * before it existed refuses the message for an unexpected key, and goes on with the roster it has.
+ *
  * A device that has a roster adds `"rosterDigest": "14 hex digits"` to a hello, state, summary, slice or cleared,
  * the fingerprint of the roster it counts. A device that has none leaves it off, and so a message
  * from a device that is not managed is the text it has always been. A page from before it existed refuses
@@ -124,7 +132,14 @@ export function encodeMessage(envelope: Envelope): string {
     case "cleared":
       return JSON.stringify({ ...head, kind: "cleared", tags: message.tags, ...mark });
     case "roster":
-      return JSON.stringify({ ...head, kind: "roster", reply: message.reply, members: membersOf(message.roster) });
+      return JSON.stringify({
+        ...head,
+        kind: "roster",
+        reply: message.reply,
+        members: membersOf(message.roster),
+        // Left off when nobody was retired, so that the text of a roster that retires no one did not change.
+        ...(message.retired === undefined || message.retired.size === 0 ? {} : { retired: membersOf(message.retired) }),
+      });
   }
 }
 
@@ -200,7 +215,8 @@ export function decodeMessage(text: string): DecodedMessage {
   }
   const kind = data.kind as SyncMessage["kind"];
   const marked = MARKED.has(kind) && Object.hasOwn(data, "rosterDigest");
-  const extra = keyProblem(data, marked ? [...KEYS[kind], "rosterDigest"] : KEYS[kind]);
+  const retiring = kind === "roster" && Object.hasOwn(data, "retired");
+  const extra = keyProblem(data, [...KEYS[kind], ...(marked ? ["rosterDigest"] : []), ...(retiring ? ["retired"] : [])]);
   if (extra !== undefined) return { ok: false, error: extra };
   const { from, to } = data;
   if (typeof from !== "string") return { ok: false, error: "from must be text" };
@@ -268,12 +284,24 @@ function decodeCleared(data: Record<string, unknown>, from: string, to: string):
   return { ok: true, envelope: { from, to, message: { kind: "cleared", tags: tags as string[] } } };
 }
 
-/** Read what is particular to a `roster` message: whether the sender wants one back, and the names it counts. */
+/**
+ * Read what is particular to a `roster` message: whether the sender wants one back, the names it counts, and, when
+ * the key is there, the ones among them that were retired. The key is only there when it names someone, and it
+ * names only devices on the roster, which is the rule a saved roster is held to.
+ */
 function decodeRoster(data: Record<string, unknown>, from: string, to: string): DecodedMessage {
   if (typeof data.reply !== "boolean") return { ok: false, error: "reply must be true or false" };
   const read = readMembers(data.members);
   if (!read.ok) return { ok: false, error: read.error };
-  return { ok: true, envelope: { from, to, message: { kind: "roster", roster: read.roster, reply: data.reply } } };
+  if (!Object.hasOwn(data, "retired")) {
+    return { ok: true, envelope: { from, to, message: { kind: "roster", roster: read.roster, reply: data.reply } } };
+  }
+  const retired = readMembers(data.retired, "retired");
+  if (!retired.ok) return { ok: false, error: retired.error };
+  if (retired.roster.size === 0) return { ok: false, error: "retired is empty, so it is left off" };
+  const problem = membershipProblem({ roster: read.roster, joining: false, retired: retired.roster });
+  if (problem !== undefined) return { ok: false, error: problem };
+  return { ok: true, envelope: { from, to, message: { kind: "roster", roster: read.roster, reply: data.reply, retired: retired.roster } } };
 }
 
 /** The number of groups in a summary or a slice: a whole number from 1 up to the most. */
