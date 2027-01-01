@@ -449,6 +449,7 @@ export class Peer {
    */
   admit(device: NodeId): boolean {
     if (!this.roster.has(this.id)) throw new Error(`${this.id} is not on the roster, so it cannot admit ${device}`);
+    if (!this.counting.has(this.id)) throw new Error(`${this.id} was retired, so it cannot admit ${device}`);
     if (this.retired.has(device)) throw new RangeError(`${device} was retired, and a retired device cannot be admitted again`);
     const next = admitDevice(this.roster, device);
     if (next === this.roster) return false;
@@ -504,14 +505,16 @@ export class Peer {
 
   /**
    * Whether this device gives list data to the device, and takes it from it. A device that is not managed deals
-   * with everyone, as it always did. One that has a roster, or is waiting for one, deals only with the devices on
-   * it, and only while it is on it itself: a device that has not seen itself admitted holds no list, and a device
+   * with everyone, as it always did. One that has a roster, or is waiting for one, deals only with the devices that
+   * count, and only while it counts itself: a device that has not seen itself admitted holds no list, and a device
    * that has not been admitted must not be handed one, since the others do not wait for it before they forget.
-   * Everything else a device says goes to anyone, since it holds nothing of the list.
+   * A device that was retired is in the same place as one that was never admitted, on purpose. It is not waited
+   * for either, so what it holds must not come back in, and it must not be given a list it could carry away
+   * from the devices that forgot. Everything else a device says goes to anyone, since it holds nothing of the list.
    */
   private dealsWith(device: NodeId): boolean {
     if (this.roster.size === 0 && !this.joining) return true;
-    return this.roster.has(this.id) && this.roster.has(device);
+    return this.counting.has(this.id) && this.counting.has(device);
   }
 
   /** Put a message on the network, marked with the fingerprint of the roster this device counts when it has one. */
@@ -602,11 +605,12 @@ export class Peer {
    * The devices that are not known to hold every stamp in this device's checklist. A device
    * that has caught up with this one is in the list until it next sends something (see `seenBy`),
    * and one that is known only by a stamp it wrote is in it until it has been heard from. A stamp
-   * that a newer write has replaced is not counted, since no device could be missing it.
+   * that a newer write has replaced is not counted, since no device could be missing it. A device that was
+   * retired is never in it: nothing is waiting for it, and it is not sent anything.
    */
   behind(): NodeId[] {
     const mine = frontierOf(this.state);
-    return this.devices().filter((device) => !dominates(this.seenBy(device), mine));
+    return this.devices().filter((device) => !this.retired.has(device) && !dominates(this.seenBy(device), mine));
   }
 
   /**
@@ -646,23 +650,25 @@ export class Peer {
   }
 
   /**
-   * The removals this device could forget now: each one that every device on the roster is known to
+   * The removals this device could forget now: each one that every device that counts is known to
    * hold (see `holdersOfRemoval`). This device itself is not asked, and a name given twice counts
-   * once. With nobody else on the roster, every removal is ready.
+   * once. With nobody else counting, every removal is ready.
    *
-   * The roster is this device's own (`Peer.roster`) unless one is given. A device that is not on its own roster,
-   * which includes every device that has none, has no devices it may count and forgets nothing, where an empty
-   * roster that is given would make every removal ready. Proof from a device counts only when it and this
-   * device counted the same devices when it sent it, and a device admitted since is waited for like the rest, so a
-   * device that has joined and not spoken, or that never will, holds every removal up.
+   * The devices that count are this device's own (`Peer.members`) unless a roster is given. A device that does not
+   * count itself, which includes every device that has no roster and every device that was retired, has no
+   * devices it may count and forgets nothing, where an empty roster that is given would make every removal ready.
+   * Proof from a device counts only when it and this device counted the same devices when it sent it, and a device
+   * admitted since is waited for like the rest, so a device that has joined and not spoken, or that never will,
+   * holds every removal up until another device retires it. Once it is retired it is no longer asked, and every
+   * device that counts has the same fingerprint of who is left, which is how the proof gets through again.
    *
    * A roster that is given is whoever calls this who says who counts. A device that is left off it is not waited
    * for, so if it holds an add and has not seen its removal, forgetting the removal lets that add come back
    * to every device the next time it syncs.
    */
   clearable(roster?: Iterable<NodeId>): Tag[] {
-    if (roster === undefined && !this.roster.has(this.id)) return [];
-    const others = [...new Set(roster ?? this.roster)].filter((device) => device !== this.id);
+    if (roster === undefined && !this.counting.has(this.id)) return [];
+    const others = [...new Set(roster ?? this.counting)].filter((device) => device !== this.id);
     const ready: Tag[] = [];
     for (const tag of this.state.items.removed) {
       if (others.every((device) => this.removalViews.get(device)?.has(tag))) ready.push(tag);
@@ -841,10 +847,11 @@ export class Peer {
   }
 
   private onRosterMessage(from: NodeId, theirs: Roster, theirRetired: Roster | undefined, reply: boolean): void {
-    // A roster is believed from a device on it. A device with no roster has to start from somewhere, so it takes
-    // the first it is sent, from anyone. One that would grow the roster past the limit is not taken, and nor is
-    // one that retires a device it does not name, which no device sends.
-    if (this.roster.size === 0 || this.roster.has(from)) {
+    // A roster is believed from a device that counts. A device with no roster has to start from somewhere, so it
+    // takes the first it is sent, from anyone. One that would grow the roster past the limit is not taken, and nor
+    // is one that retires a device it does not name, which no device sends. A device that was retired is not
+    // believed, or it could admit whom it liked, and retire the devices that retired it.
+    if (this.roster.size === 0 || this.counting.has(from)) {
       const merged = mergeRosters(this.roster, theirs);
       const retired = theirRetired === undefined ? this.retired : mergeRosters(this.retired, theirRetired);
       const fits = retired === this.retired || [...retired].every((device) => merged.has(device));
@@ -870,7 +877,7 @@ export class Peer {
     if (!this.dealsWith(from)) {
       // A device that does not count is told who does, above, and given nothing of the list. If it wants to
       // join, this is how it says so.
-      if (this.roster.has(this.id)) this.onJoinRequest?.(from);
+      if (this.counting.has(this.id) && !this.retired.has(from)) this.onJoinRequest?.(from);
       return;
     }
     // Same fingerprint means same checklist, so there is nothing to send. It also means the

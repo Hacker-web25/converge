@@ -102,12 +102,13 @@ describe("receiving a roster that names retired devices", () => {
   });
 
   it("gets the same devices retired from rosters that arrive in any order", () => {
-    const names = roster("a", "b", "c", "d");
+    // Sent by a device that is never retired, since a roster from a device that was retired is not believed.
+    const names = roster("a", "b", "c", "d", "e");
     const parts = [message(names, roster("b")), message(names, roster("c")), message(names), message(names, roster("b", "d"))];
     const orders = [parts, [...parts].reverse(), [parts[2]!, parts[3]!, parts[0]!, parts[1]!]];
     const results = orders.map((order) => {
       const { peer } = peerAt("a", { roster: names });
-      for (const next of order) peer.receive("b", next);
+      for (const next of order) peer.receive("e", next);
       return peer.retiredDevices().join(",");
     });
     expect(new Set(results)).toEqual(new Set(["b,c,d"]));
