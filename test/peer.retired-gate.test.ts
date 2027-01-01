@@ -166,6 +166,55 @@ describe("a device that was retired", () => {
   });
 });
 
+describe("a device that was retired after it had proof of what the others hold", () => {
+  it("could have forgotten the removal before it heard, and forgets nothing once it has", () => {
+    const mesh = new Mesh();
+    for (const id of ["phone", "laptop", "tablet"]) mesh.add(id, { roster: ALL });
+    const phone = mesh.peer("phone");
+    const tablet = mesh.peer("tablet");
+    const milk = phone.add("milk");
+    mesh.greetAll();
+    mesh.greetAll();
+    phone.remove(milk);
+    mesh.greetAll();
+    mesh.greetAll();
+    // Everyone holds the removal and has said so, at the fingerprint of all three.
+    expect(tablet.clearable()).toHaveLength(1);
+    phone.retire("tablet");
+    mesh.flush();
+    expect(tablet.isRetired()).toBe(true);
+    // The proof is still in hand, and it is not its to use: a device that does not count forgets nothing.
+    expect(tablet.clearable()).toEqual([]);
+    expect(tablet.clear()).toBe(0);
+    expect(tablet.state.items.removed.size).toBe(1);
+  });
+});
+
+describe("a device that was retired and a device that wants to join", () => {
+  it("does not tell whoever runs it that the device wants to join, since nothing it could do would admit it", () => {
+    const heard: string[] = [];
+    const mesh = new Mesh();
+    const tablet = mesh.add("tablet", { roster: ALL, retired: roster("tablet"), onJoinRequest: (device) => heard.push(device) });
+    const stranger = mesh.add("watch", { joining: true });
+    stranger.hello("tablet");
+    mesh.flush();
+    expect(heard).toEqual([]);
+    // It does still answer the stranger with the roster, which is how a device that is joining finds out who counts.
+    expect(mesh.sent.filter(({ from, to }) => from === "tablet" && to === "watch").map(({ message }) => message.kind)).toEqual(["roster"]);
+  });
+
+  it("tells whoever runs a device that counts, for a device that wants to join, once and for each greeting", () => {
+    const heard: string[] = [];
+    const mesh = new Mesh();
+    mesh.add("phone", { roster: ALL, retired: roster("tablet"), onJoinRequest: (device) => heard.push(device) });
+    const stranger = mesh.add("watch", { joining: true });
+    stranger.hello("phone");
+    stranger.hello("phone");
+    mesh.flush();
+    expect(heard).toEqual(["watch", "watch"]);
+  });
+});
+
 describe("forgetting when a device was retired", () => {
   it("is held up by a device that does not answer, until it is retired, and then the removal is ready", () => {
     const { mesh, milk } = threeWithTabletGone();
