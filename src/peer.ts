@@ -22,9 +22,11 @@ import { parseTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
 import {
   admitDevice,
+  countingRoster,
   emptyRoster,
   MAX_MEMBERS,
   membersOf,
+  membershipProblem,
   mergeRosters,
   rosterDigest,
   sameRoster,
@@ -222,6 +224,11 @@ export interface PeerOptions {
    */
   readonly roster?: Roster;
   /**
+   * The devices on `roster` that were retired (see `Peer.retired`), for a device that saved them and starts again.
+   * Every one of them must be on the roster. Without it nobody was retired.
+   */
+  readonly retired?: Roster;
+  /**
    * Say that this device is joining a group of devices that have a roster, and does not have it yet. It
    * has nothing, and it takes nothing from any device until it holds a roster that names the sender, so the
    * list it is first given comes from a device that counts. Ignored when `roster` is given. A device
@@ -237,12 +244,12 @@ export interface PeerOptions {
    */
   readonly resuming?: boolean;
   /**
-   * Called with the new roster just before it replaces the current one, whether this device admitted
-   * someone or took in a roster from another device. It is where a device saves the roster, and
-   * the same rule holds as for `onChange`: a roster that was not passed to it is never put on a
-   * message. If it throws, the roster does not change and the error reaches the caller.
+   * Called with the new roster, and the devices on it that were retired, just before they replace the current
+   * ones, whether this device admitted or retired someone or took in a roster from another device. It is where a
+   * device saves them, and the same rule holds as for `onChange`: a roster that was not passed to it is never put
+   * on a message. If it throws, nothing changes and the error reaches the caller.
    */
-  readonly onRoster?: (roster: Roster) => void;
+  readonly onRoster?: (roster: Roster, retired: Roster) => void;
   /**
    * Called when a device that is not on the roster greets this one, which is how a device that wants to
    * join makes itself known. Only a device that is on the roster hears it, since only such a device can
@@ -257,7 +264,10 @@ export interface PeerOptions {
  * and what it does on a change, which whoever makes the peer looks after. A cluster or a
  * device takes these and hands them to every peer it makes.
  */
-export type PeerSettings = Omit<PeerOptions, "state" | "frontier" | "onChange" | "roster" | "joining" | "resuming" | "onRoster">;
+export type PeerSettings = Omit<
+  PeerOptions,
+  "state" | "frontier" | "onChange" | "roster" | "retired" | "joining" | "resuming" | "onRoster"
+>;
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
 export const WHOLE_STATE_UP_TO = 64;
@@ -293,15 +303,23 @@ export class Peer {
   frontier: Frontier = emptyFrontier();
 
   /**
-   * The devices that count: the ones this device waits for before it forgets a removal, and the only ones it
-   * deals with in list data once it has one. It only grows, and it is empty for a device that is not managed.
-   * It is made by `found` and `admit` and merged from other devices (see `Peer.receive`). Replaced, never changed
-   * in place.
+   * Every device that was ever admitted, the retired ones included. It only grows, and it is empty for a device that
+   * is not managed. It is made by `found` and `admit` and merged from other devices (see `Peer.receive`). The devices
+   * that count are the ones on it that were not retired (see `members`). Replaced, never changed in place.
    */
   roster: Roster = emptyRoster();
 
+  /**
+   * The devices on the roster that no longer count, because one that counted retired them (see `retire`). It only
+   * grows too, and nothing takes a name out of it, so a device that was retired stays retired. Replaced, never changed
+   * in place.
+   */
+  retired: Roster = emptyRoster();
+
+  /** The devices that count: the roster less the retired ones. What is worked out from the roster is worked out for this. */
+  private counting: Roster = emptyRoster();
   private readonly joining: boolean;
-  private readonly onRoster: ((roster: Roster) => void) | undefined;
+  private readonly onRoster: ((roster: Roster, retired: Roster) => void) | undefined;
   private readonly onJoinRequest: ((device: NodeId) => void) | undefined;
   private readonly views = new Map<NodeId, Frontier>();
   private readonly removalViews = new Map<NodeId, Set<Tag>>();
@@ -351,6 +369,12 @@ export class Peer {
       }
       this.roster = options.roster;
     }
+    if (options.retired) {
+      const problem = membershipProblem({ roster: this.roster, joining: false, retired: options.retired });
+      if (problem !== undefined) throw new RangeError(problem);
+      this.retired = options.retired;
+    }
+    this.counting = countingRoster(this.roster, this.retired);
     this.joining = (options.joining ?? false) && this.roster.size === 0;
     if (this.joining && !options.resuming && (this.state.items.adds.size > 0 || this.state.fields.size > 0)) {
       throw new RangeError("a device that is joining starts with no list: it would bring back what the others forgot");
@@ -360,32 +384,46 @@ export class Peer {
     if (newest) clock.adopt(newest);
   }
 
-  /** The devices on the roster, in code unit order. Nobody, for a device that is not managed. */
+  /** The devices that count, in code unit order: the ones on the roster that were not retired. Nobody, for a device that is not managed. */
   members(): NodeId[] {
-    return membersOf(this.roster);
+    return membersOf(this.counting);
   }
 
-  /** True when the device is on this device's roster. With no argument, whether this device is on it. */
+  /** True when the device counts: it is on this device's roster and was not retired. With no argument, whether this device does. */
   isMember(device: NodeId = this.id): boolean {
-    return this.roster.has(device);
+    return this.counting.has(device);
+  }
+
+  /** The devices that were retired, in code unit order. */
+  retiredDevices(): NodeId[] {
+    return membersOf(this.retired);
+  }
+
+  /** True when the device was retired. With no argument, whether this device was, which it learns when a device that counts tells it. */
+  isRetired(device: NodeId = this.id): boolean {
+    return this.retired.has(device);
   }
 
   /**
-   * What this device keeps about who counts, as a device saves it and starts from it again: its roster, and
-   * whether it is still waiting for one. Give the two to `PeerOptions.roster` and `PeerOptions.joining` and
-   * a new device is the one that was saved. A device that holds a roster is not waiting for one, so
-   * `joining` is false then, whatever the device was started with.
+   * What this device keeps about who counts, as a device saves it and starts from it again: its roster, the devices
+   * on it that were retired, and whether it is still waiting for a roster. Give them to `PeerOptions.roster`,
+   * `PeerOptions.retired` and `PeerOptions.joining` and a new device is the one that was saved. A device that holds
+   * a roster is not waiting for one, so `joining` is false then, whatever the device was started with. The key
+   * for the retired devices is left off when there are none.
    */
   membership(): Membership {
-    return { roster: this.roster, joining: this.joining && this.roster.size === 0 };
+    const joining = this.joining && this.roster.size === 0;
+    return this.retired.size === 0 ? { roster: this.roster, joining } : { roster: this.roster, joining, retired: this.retired };
   }
 
   /**
-   * The fingerprint of this device's roster, or undefined when it has none. It is what a device puts on a message to
-   * say which devices it counts, and what it compares with the fingerprint on a message it gets.
+   * The fingerprint of the devices this device counts, or undefined when it has no roster. It is what a device puts on
+   * a message to say which devices it counts, and what it compares with the fingerprint on a message it gets. It is
+   * worked out from the devices that count and not from the whole roster, so a device that retired one and a device
+   * that never had it count the same devices and have the same fingerprint.
    */
   rosterDigest(): string | undefined {
-    return this.roster.size === 0 ? undefined : rosterDigest(this.roster);
+    return this.roster.size === 0 ? undefined : rosterDigest(this.counting);
   }
 
   /**
@@ -396,7 +434,7 @@ export class Peer {
   found(): void {
     if (this.roster.size > 0) throw new Error(`${this.id} already has a roster`);
     if (this.joining) throw new Error(`${this.id} is joining a roster, so it cannot found one`);
-    this.commitRoster(admitDevice(this.roster, this.id));
+    this.commitRoster(admitDevice(this.roster, this.id), this.retired);
   }
 
   /**
@@ -411,7 +449,7 @@ export class Peer {
     if (!this.roster.has(this.id)) throw new Error(`${this.id} is not on the roster, so it cannot admit ${device}`);
     const next = admitDevice(this.roster, device);
     if (next === this.roster) return false;
-    this.commitRoster(next);
+    this.commitRoster(next, this.retired);
     this.announceRoster();
     return true;
   }
@@ -444,10 +482,12 @@ export class Peer {
     this.send(to, rosterDigest === undefined ? message : { ...message, rosterDigest });
   }
 
-  /** Hand a new roster to `onRoster`, then make it this device's. */
-  private commitRoster(next: Roster): void {
-    this.onRoster?.(next);
+  /** Hand a new roster and the devices retired from it to `onRoster`, then make them this device's. */
+  private commitRoster(next: Roster, retired: Roster): void {
+    this.onRoster?.(next, retired);
     this.roster = next;
+    this.retired = retired;
+    this.counting = countingRoster(next, retired);
   }
 
   /** The items this device currently shows, oldest first. */
@@ -767,7 +807,7 @@ export class Peer {
     // the first it is sent, from anyone. One that would grow the roster past the limit is not taken.
     if (this.roster.size === 0 || this.roster.has(from)) {
       const merged = mergeRosters(this.roster, theirs);
-      if (merged !== this.roster && merged.size <= MAX_MEMBERS) this.commitRoster(merged);
+      if (merged !== this.roster && merged.size <= MAX_MEMBERS) this.commitRoster(merged, this.retired);
     }
     // The sender asked for this device's roster, and it only gets one if it lacks something: an answer is never answered.
     if (reply && !sameRoster(this.roster, theirs)) this.send(from, { kind: "roster", roster: this.roster, reply: false });
