@@ -13,6 +13,7 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(converge.VERSION).toBe(1);
     expect(converge.SAVED_VERSION).toBe(2);
     expect(converge.ROSTER_VERSION).toBe(3);
+    expect(converge.RETIRED_VERSION).toBe(4);
   });
 
   it("has the default limit on views", () => {
@@ -32,6 +33,16 @@ describe("what the package exports for frontiers and the saved format", () => {
     }
     expect(converge.MAX_MEMBERS).toBe(100);
     expect(converge.MAX_MEMBER_NAME_LENGTH).toBe(100);
+  });
+
+  it("has the functions that retire a device and say who counts once some are retired", () => {
+    for (const name of ["retireDevice", "countingRoster", "retiredOf"]) {
+      expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
+    }
+    const roster = converge.admitDevice(converge.admitDevice(converge.emptyRoster(), "a"), "b");
+    const retired = converge.retireDevice(roster, converge.emptyRoster(), "b");
+    expect(converge.membersOf(converge.countingRoster(roster, retired))).toEqual(["a"]);
+    expect(converge.membersOf(converge.retiredOf({ roster, joining: false, retired }))).toEqual(["b"]);
   });
 
   it("has the functions that make and join what a device keeps about who counts", () => {
