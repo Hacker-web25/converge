@@ -11,6 +11,7 @@ import {
   membershipProblem,
   membersOf,
   readMembers,
+  retiredOf,
   unmanaged,
   type Membership,
 } from "./roster";
@@ -37,6 +38,13 @@ export const SAVED_VERSION = 2;
  * from before this version can still read what such a device saved. See `encodeSaved`.
  */
 export const ROSTER_VERSION = 3;
+
+/**
+ * Version of the layout of what a device saves when it has retired a device (see `retireDevice`). It is version 3
+ * with the retired devices added. A device that retired nobody goes on writing version 3, or 2, so a page from
+ * before this version can still read what such a device saved. See `encodeSaved`.
+ */
+export const RETIRED_VERSION = 4;
 
 function encodeStamp(stamp: Hlc) {
   return { wall: stamp.wall, counter: stamp.counter, node: stamp.node };
@@ -130,6 +138,19 @@ function savedDigest(state: ChecklistState, frontier: Frontier, membership?: Mem
  * version 2, as it always did, and a device that is managed or joining writes version 3. So version 3
  * always says something that version 2 cannot, and a page from before it can still read every copy
  * that a device which is not managed saved.
+ *
+ * Layout, version 4: version 3 with the devices that were retired, after the flag and before the digest.
+ *
+ *   { "format": "converge-checklist", "version": 4,
+ *     "adds": ..., "removed": ..., "fields": ..., "frontier": ...,
+ *     "roster":  ["device name", ...],
+ *     "joining": false,
+ *     "retired": ["device name", ...],
+ *     "digest":  "14 hex digits" }
+ *
+ * The retired devices are names from the roster, in code unit order, and there is at least one: a device that
+ * retired nobody writes version 3, so version 4 always says something that version 3 cannot. A device that
+ * holds a roster is not joining, so `joining` is false. The digest covers the retired devices too.
  */
 export function encodeSaved(
   state: ChecklistState,
@@ -147,15 +168,16 @@ export function encodeSaved(
     return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
   }
   const digest = savedDigest(state, frontier, membership);
-  return JSON.stringify({
+  const retired = retiredOf(membership);
+  const managed = {
     format: FORMAT,
-    version: ROSTER_VERSION,
+    version: retired.size === 0 ? ROSTER_VERSION : RETIRED_VERSION,
     ...encodeBody(state),
     frontier: stamps,
     roster: membersOf(membership.roster),
     joining: membership.joining,
-    digest,
-  });
+  };
+  return JSON.stringify(retired.size === 0 ? { ...managed, digest } : { ...managed, retired: membersOf(retired), digest });
 }
 
 /**
@@ -271,12 +293,14 @@ function decodeRegister<T>(
 }
 
 /**
- * The keys of a version 1 document, of a version 2 one, which has the frontier as well, and of a
- * version 3 one, which has the roster and whether the device is joining besides.
+ * The keys of a version 1 document, of a version 2 one, which has the frontier as well, of a
+ * version 3 one, which has the roster and whether the device is joining besides, and of a version 4
+ * one, which also has the devices that were retired.
  */
 const CHECKLIST_KEYS = ["format", "version", "adds", "removed", "fields", "digest"];
 const SAVED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "digest"];
 const ROSTER_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "roster", "joining", "digest"];
+const RETIRED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "roster", "joining", "retired", "digest"];
 
 /**
  * A frontier as `encodeSaved` writes it: stamps with one for each device, in order of the
@@ -305,18 +329,31 @@ function read(text: string): Document {
   }
 
   // The version decides which keys the document must have, so it is looked at first. Anything
-  // that is not version 2 or 3 is held to the keys of version 1, and refused for its version below.
+  // that is not version 2, 3 or 4 is held to the keys of version 1, and refused for its version below.
   const wanted = isRecord(parsed) ? parsed.version : undefined;
-  const keys = wanted === ROSTER_VERSION ? ROSTER_KEYS : wanted === SAVED_VERSION ? SAVED_KEYS : CHECKLIST_KEYS;
+  const keys =
+    wanted === RETIRED_VERSION
+      ? RETIRED_KEYS
+      : wanted === ROSTER_VERSION
+        ? ROSTER_KEYS
+        : wanted === SAVED_VERSION
+          ? SAVED_KEYS
+          : CHECKLIST_KEYS;
   const doc = expectObject(parsed, "$", keys);
   if (doc.format !== FORMAT) fail("$.format", `must be "${FORMAT}"`);
-  if (doc.version !== VERSION && doc.version !== SAVED_VERSION && doc.version !== ROSTER_VERSION) {
+  if (
+    doc.version !== VERSION &&
+    doc.version !== SAVED_VERSION &&
+    doc.version !== ROSTER_VERSION &&
+    doc.version !== RETIRED_VERSION
+  ) {
     fail(
       "$.version",
-      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}, ${SAVED_VERSION} and ${ROSTER_VERSION}`,
+      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}, ${SAVED_VERSION}, ${ROSTER_VERSION} and ${RETIRED_VERSION}`,
     );
   }
-  const saved = doc.version === SAVED_VERSION || doc.version === ROSTER_VERSION;
+  const saved = doc.version !== VERSION;
+  const managed = doc.version === ROSTER_VERSION || doc.version === RETIRED_VERSION;
 
   const adds = new Map<string, string>();
   expectArray(doc.adds, "$.adds").forEach((entry, i) => {
@@ -375,10 +412,10 @@ function read(text: string): Document {
     }
   }
 
-  // Versions 1 and 2 are what a device that is not managed writes. Only version 3 has a membership,
+  // Versions 1 and 2 are what a device that is not managed writes. Only versions 3 and 4 have a membership,
   // and it always holds something, since a device that holds nothing has no use for it.
   let membership = unmanaged();
-  if (doc.version === ROSTER_VERSION) {
+  if (managed) {
     const members = readMembers(doc.roster);
     if (!members.ok) fail("$.roster", members.error);
     const joining = expectBoolean(doc.joining, "$.joining");
@@ -387,13 +424,22 @@ function read(text: string): Document {
       fail("$.roster", "is empty and the device is not joining, so version 3 has nothing to say about it");
     }
     membership = { roster: members.roster, joining };
+    // Version 4 is a version 3 that retired somebody, and nothing else, so it must name at least one device, each on the roster.
+    if (doc.version === RETIRED_VERSION) {
+      const retired = readMembers(doc.retired, "retired");
+      if (!retired.ok) fail("$.retired", retired.error);
+      if (retired.roster.size === 0) fail("$.retired", "is empty, so version 4 has nothing to say about it");
+      membership = { ...membership, retired: retired.roster };
+      const problem = membershipProblem(membership);
+      if (problem !== undefined) fail("$.retired", problem);
+    }
   }
 
   // Checked last, so a document with a visible fault is told apart from one that
   // looks fine but no longer matches what was written (a flipped bit in a value).
   const written = expectString(doc.digest, "$.digest");
   const expected =
-    doc.version === ROSTER_VERSION
+    managed
       ? savedDigest(state, frontier, membership)
       : saved
         ? savedDigest(state, frontier)

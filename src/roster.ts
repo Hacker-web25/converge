@@ -242,18 +242,19 @@ export type ReadMembers = { readonly ok: true; readonly roster: Roster } | { rea
  * Read a list of device names that came from another device, such as the one in a roster message. The list
  * is not trusted. It must be a list of at most `MAX_MEMBERS` names that a device can have, in order, each
  * after the one before, so that a roster has one way to be written and a name is never listed twice. It
- * never throws; it gives back the roster, or the first thing wrong with the list.
+ * never throws; it gives back the roster, or the first thing wrong with the list. `what` is how the list is
+ * called in the reason, which is "members" unless it is the list of retired devices.
  */
-export function readMembers(value: unknown): ReadMembers {
-  if (!Array.isArray(value)) return { ok: false, error: "members must be a list of names" };
-  if (value.length > MAX_MEMBERS) return { ok: false, error: `members must name no more than ${MAX_MEMBERS} devices` };
+export function readMembers(value: unknown, what = "members"): ReadMembers {
+  if (!Array.isArray(value)) return { ok: false, error: `${what} must be a list of names` };
+  if (value.length > MAX_MEMBERS) return { ok: false, error: `${what} must name no more than ${MAX_MEMBERS} devices` };
   let last: string | undefined;
   for (const name of value) {
-    if (typeof name !== "string") return { ok: false, error: "members must be names" };
+    if (typeof name !== "string") return { ok: false, error: `${what} must be names` };
     const problem = memberNameProblem(name);
-    if (problem !== undefined) return { ok: false, error: `members: ${problem}` };
+    if (problem !== undefined) return { ok: false, error: `${what}: ${problem}` };
     if (last !== undefined && byCode(last, name) >= 0) {
-      return { ok: false, error: "members must be in order, each after the one before" };
+      return { ok: false, error: `${what} must be in order, each after the one before` };
     }
     last = name;
   }
