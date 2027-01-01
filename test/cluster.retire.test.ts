@@ -117,6 +117,29 @@ describe("retiring a device that does not come back", () => {
     expect(c.peer("tablet2").members()).toEqual(["laptop", "phone", "tablet2"]);
   });
 
+  it("gives a device that starts again under a new name the list the others hold, counts it, and forgets with it", () => {
+    const { c } = tabletGone(8);
+    c.retire("phone", "tablet");
+    c.run(3_000);
+    c.network.heal();
+    c.peer("phone").add("eggs");
+    const fresh = c.join("tablet2", "laptop");
+    for (let rounds = 0; rounds < 20; rounds++) {
+      c.run(500);
+      c.clearOnRosters();
+    }
+    expect(fresh.isMember()).toBe(true);
+    for (const id of ["phone", "laptop", "tablet2"]) {
+      expect(c.peer(id).members(), id).toEqual(["laptop", "phone", "tablet2"]);
+      expect(texts(c, id), id).toEqual(["eggs"]);
+      expect(c.peer(id).state.items.removed.size, id).toBe(0);
+    }
+    expect(c.peer("phone").digest()).toBe(c.peer("tablet2").digest());
+    // The old device is still on the roster, retired, and holds what it held: the milk that was removed is alive on it.
+    expect(c.peer("phone").retiredDevices()).toEqual(["tablet"]);
+    expect(texts(c, "tablet")).toEqual(["milk"]);
+  });
+
   it("does not touch a cluster that retires no one: the copies stay in version 3 and the messages stay as they were", () => {
     const { c, stored } = tabletGone(7);
     c.run(2_000);
