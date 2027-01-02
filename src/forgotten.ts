@@ -1,6 +1,6 @@
 import { compareHlc } from "./hlc";
 import { byCode } from "./order";
-import { parseTag, type Tag } from "./orset";
+import { isTag, parseTag, type Tag } from "./orset";
 
 /**
  * The removals a device has forgotten (see `Peer.clear`), named by their tags. A device that forgets a removal
@@ -90,4 +90,29 @@ export function newestForgotten(forgotten: Forgotten, max: number): Forgotten {
  */
 export function canonicalForgotten(forgotten: Forgotten): string {
   return JSON.stringify(forgottenList(forgotten));
+}
+
+/** What `readForgotten` gives back: the tags, or the first thing wrong with the list. */
+export type ReadForgotten =
+  | { readonly ok: true; readonly forgotten: Forgotten }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Read a list of tags that came from storage, which is not trusted. It must be a list of tags exactly as this
+ * program writes them (`isTag`), in the order they are kept in, each after the one before, so that a set has one
+ * way to be written and a tag is never listed twice. It never throws; it gives back the set, or the first thing
+ * wrong with the list. `what` is how the list is called in the reason.
+ */
+export function readForgotten(value: unknown, what = "forgotten"): ReadForgotten {
+  if (!Array.isArray(value)) return { ok: false, error: `${what} must be a list of tags` };
+  let last: string | undefined;
+  for (let i = 0; i < value.length; i++) {
+    const tag: unknown = value[i];
+    if (typeof tag !== "string" || !isTag(tag)) return { ok: false, error: `${what}[${i}] is not a tag as this program writes them` };
+    if (last !== undefined && compareTags(last, tag) >= 0) {
+      return { ok: false, error: `${what}[${i}] is not after the one before it, so it is out of order or appears twice` };
+    }
+    last = tag;
+  }
+  return { ok: true, forgotten: new Set(value as string[]) };
 }

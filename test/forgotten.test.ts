@@ -6,10 +6,12 @@ import {
   forgottenList,
   mergeForgotten,
   newestForgotten,
+  readForgotten,
   sameForgotten,
   type Forgotten,
 } from "../src/forgotten";
 import { tagOf } from "../src/orset";
+import { mulberry32, randomInt } from "./helpers/prng";
 
 const tag = (wall: number, counter = 0, node = "phone") => tagOf({ wall, counter, node });
 const set = (...tags: string[]): Forgotten => new Set(tags);
@@ -123,5 +125,67 @@ describe("canonicalForgotten", () => {
     const two = set(tag(1, 0, "a"), tag(1, 0, "b"));
     expect(canonicalForgotten(one)).not.toBe(canonicalForgotten(two));
     expect(JSON.parse(canonicalForgotten(one))).toEqual([tag(1, 0, 'a","b')]);
+  });
+});
+
+describe("readForgotten", () => {
+  const read = (value: unknown) => readForgotten(value);
+  const reason = (value: unknown): string => {
+    const result = read(value);
+    if (result.ok) throw new Error("expected the list to be refused");
+    return result.error;
+  };
+
+  it("reads a list of tags in order, and an empty list", () => {
+    const result = read([tag(1), tag(2, 3), tag(10)]);
+    expect(result.ok && [...result.forgotten]).toEqual([tag(1), tag(2, 3), tag(10)]);
+    const empty = read([]);
+    expect(empty.ok && empty.forgotten.size).toBe(0);
+  });
+
+  it("reads what forgottenList writes, for any set", () => {
+    const forgotten = set(tag(7), tag(900, 2, "laptop"), tag(8, 1), tag(8, 0), tag(100));
+    const result = read(forgottenList(forgotten));
+    expect(result.ok && sameForgotten(result.forgotten, forgotten)).toBe(true);
+  });
+
+  it("refuses what is not a list", () => {
+    for (const value of [undefined, null, 5, "a", {}, { length: 1, 0: tag(1) }, true]) {
+      expect(reason(value)).toBe("forgotten must be a list of tags");
+    }
+  });
+
+  it("refuses an item that is not a tag, and says where", () => {
+    for (const item of [1, null, undefined, {}, [], "", "phone", "1:2", "01:0:phone", "1:00:phone", "1.5:0:phone", "-1:0:phone"]) {
+      expect(reason([tag(1), item]), String(item)).toBe("forgotten[1] is not a tag as this program writes them");
+    }
+  });
+
+  it("refuses a tag whose numbers are too big to hold exactly", () => {
+    expect(reason([`${2 ** 53}:0:phone`])).toBe("forgotten[0] is not a tag as this program writes them");
+    expect(read([`${2 ** 53 - 1}:0:phone`]).ok).toBe(true);
+  });
+
+  it("refuses tags out of order and a tag twice, and says where", () => {
+    expect(reason([tag(2), tag(1)])).toBe("forgotten[1] is not after the one before it, so it is out of order or appears twice");
+    expect(reason([tag(1), tag(1)])).toBe("forgotten[1] is not after the one before it, so it is out of order or appears twice");
+    expect(reason([tag(1), tag(3), tag(2)])).toContain("forgotten[2]");
+    // Order is by stamp and not by the characters: "10:0:a" is before "9:0:a" as text.
+    expect(read([tag(9), tag(10)]).ok).toBe(true);
+    expect(read([tag(10), tag(9)]).ok).toBe(false);
+  });
+
+  it("calls the list what it is told to, in the reason", () => {
+    const result = readForgotten([tag(2), tag(1)], "$.cleared");
+    expect(!result.ok && result.error).toContain("$.cleared[1]");
+  });
+
+  it("never throws, whatever it is given", () => {
+    const random = mulberry32(404);
+    const pieces: unknown[] = [null, 0, -1, 1.5, "", "x", tag(1), tag(5), tag(9, 9, "a:b"), [], {}, [tag(1)], true, undefined];
+    for (let i = 0; i < 2_000; i++) {
+      const list = Array.from({ length: randomInt(random, 6) }, () => pieces[randomInt(random, pieces.length)]);
+      expect(() => read(random() < 0.2 ? pieces[randomInt(random, pieces.length)] : list)).not.toThrow();
+    }
   });
 });
