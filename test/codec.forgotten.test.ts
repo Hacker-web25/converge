@@ -157,6 +157,12 @@ describe("what a version 5 document must be", () => {
     expect(errorOf({ ...document(), joining: true })).toBe("$.joining: is true although the device holds a roster, so it is not joining");
   });
 
+  it("refuses a device that is joining and holds a roster of a single name, as it does one of many", () => {
+    expect(errorOf({ ...document(managed(["phone"])), joining: true })).toBe(
+      "$.joining: is true although the device holds a roster, so it is not joining",
+    );
+  });
+
   it("holds the same rules for the retired devices as version 4 does, except that there may be none", () => {
     expect(errorOf({ ...document(), retired: ["tablet"] })).toBe("$.retired: tablet is retired, and only a device on the roster can be");
     expect(errorOf({ ...document(managed(["a", "b", "c"], ["b", "c"])), retired: ["c", "b"] })).toContain("$.retired:");
