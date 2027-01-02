@@ -1,7 +1,7 @@
 import { stampsOf, type ChecklistState, type ItemFields } from "./checklist";
 import { digestOf, fingerprintOf } from "./digest";
 import { canonicalFrontier, covers, dominates, frontierOf, type Frontier } from "./frontier";
-import { canonicalForgotten, emptyForgotten, readForgotten, type Forgotten } from "./forgotten";
+import { canonicalForgotten, emptyForgotten, forgottenList, readForgotten, type Forgotten } from "./forgotten";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
@@ -162,18 +162,55 @@ function savedDigest(state: ChecklistState, frontier: Frontier, membership?: Mem
  * The retired devices are names from the roster, in code unit order, and there is at least one: a device that
  * retired nobody writes version 3, so version 4 always says something that version 3 cannot. A device that
  * holds a roster is not joining, so `joining` is false. The digest covers the retired devices too.
+ *
+ * Layout, version 5: version 4 with the tags the device forgot (see `Peer.clear`), after the retired devices and
+ * before the digest.
+ *
+ *   { "format": "converge-checklist", "version": 5,
+ *     "adds": ..., "removed": ..., "fields": ..., "frontier": ...,
+ *     "roster":  ["device name", ...],
+ *     "joining": true or false,
+ *     "retired": ["device name", ...],
+ *     "cleared": [tag, ...],
+ *     "digest":  "14 hex digits" }
+ *
+ * The forgotten tags are in the order they are kept in (by stamp, oldest first), and there is at least one: a device
+ * that forgot nothing writes version 4, 3 or 2, so version 5 always says something that they cannot. The
+ * list and the memory of what was forgotten from it are in one document on purpose. A copy that holds the list
+ * without a removal always holds the tag of that removal, so no crash and no order of writes can leave a copy
+ * that has forgotten a removal and lost the memory that turns the add away. Here the roster and the retired
+ * devices are always written, and either may be empty: a device that is not managed can forget on a roster its
+ * caller gave it, and a device that retired nobody has no retired devices to name. The digest covers the forgotten tags too.
  */
 export function encodeSaved(
   state: ChecklistState,
   frontier: Frontier,
   membership: Membership = unmanaged(),
+  forgotten: Forgotten = emptyForgotten(),
 ): string {
   if (!dominates(frontier, frontierOf(state))) {
     throw new RangeError("the frontier is behind a stamp in the checklist");
   }
   const problem = membershipProblem(membership);
   if (problem !== undefined) throw new RangeError(problem);
+  for (const tag of forgotten) {
+    if (!isTag(tag)) throw new RangeError(`${JSON.stringify(tag)} is not a tag as this program writes them, so it cannot be kept as forgotten`);
+  }
   const stamps = [...frontier.values()].sort((a, b) => byCode(a.node, b.node)).map(encodeStamp);
+  if (forgotten.size > 0) {
+    const digest = savedDigest(state, frontier, membership, forgotten);
+    return JSON.stringify({
+      format: FORMAT,
+      version: FORGOTTEN_VERSION,
+      ...encodeBody(state),
+      frontier: stamps,
+      roster: membersOf(membership.roster),
+      joining: membership.joining,
+      retired: membersOf(retiredOf(membership)),
+      cleared: forgottenList(forgotten),
+      digest,
+    });
+  }
   if (isUnmanaged(membership)) {
     const digest = savedDigest(state, frontier);
     return JSON.stringify({ format: FORMAT, version: SAVED_VERSION, ...encodeBody(state), frontier: stamps, digest });
