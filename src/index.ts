@@ -22,6 +22,7 @@ export {
   decodeChecklist,
   encodeChecklist,
   encodeSaved,
+  FORGOTTEN_VERSION,
   RETIRED_VERSION,
   ROSTER_VERSION,
   SAVED_VERSION,
@@ -40,6 +41,18 @@ export {
   sameFrontier,
   type Frontier,
 } from "./frontier";
+export {
+  canonicalForgotten,
+  compareTags,
+  emptyForgotten,
+  forgottenList,
+  mergeForgotten,
+  newestForgotten,
+  readForgotten,
+  sameForgotten,
+  type Forgotten,
+  type ReadForgotten,
+} from "./forgotten";
 export { compareHlc, type Hlc } from "./hlc";
 export { mergeRegister, writeRegister, type LwwRegister } from "./lww";
 export {

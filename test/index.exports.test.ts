@@ -14,6 +14,7 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(converge.SAVED_VERSION).toBe(2);
     expect(converge.ROSTER_VERSION).toBe(3);
     expect(converge.RETIRED_VERSION).toBe(4);
+    expect(converge.FORGOTTEN_VERSION).toBe(5);
   });
 
   it("has the default limit on views", () => {
@@ -75,5 +76,22 @@ describe("what the package exports for frontiers and the saved format", () => {
     expect(read.version).toBe(2);
     expect(converge.sameFrontier(read.frontier, frontier)).toBe(true);
     expect(converge.digestOf(read.state)).toBe(converge.digestOf(state));
+  });
+
+  it("has the functions that make and join what a device forgot, and a document that holds it comes back whole", () => {
+    for (const name of ["emptyForgotten", "mergeForgotten", "sameForgotten", "forgottenList", "newestForgotten", "canonicalForgotten", "readForgotten", "compareTags"]) {
+      expect(typeof (converge as Record<string, unknown>)[name], name).toBe("function");
+    }
+    const older = converge.tagOf({ wall: 1_000, counter: 0, node: "phone" });
+    const newer = converge.tagOf({ wall: 2_000, counter: 0, node: "laptop" });
+    const forgotten = converge.mergeForgotten(converge.emptyForgotten(), [newer, older]);
+    expect(converge.forgottenList(forgotten)).toEqual([older, newer]);
+    const text = converge.encodeSaved(converge.emptyChecklist(), converge.emptyFrontier(), converge.unmanaged(), forgotten);
+    const read = converge.decodeChecklist(text);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.version).toBe(5);
+    expect(converge.sameForgotten(read.forgotten, forgotten)).toBe(true);
+    expect(converge.readForgotten(converge.forgottenList(forgotten))).toMatchObject({ ok: true });
   });
 });
