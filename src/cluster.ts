@@ -21,8 +21,8 @@ export interface ClusterOptions extends NetworkOptions {
   readonly maxDrift?: number;
   /**
    * Where each device keeps its copies, given its name. When this is set, every
-   * device saves its checklist, its frontier and its roster to those stores after each change, starts from
-   * whatever they already hold, and can be `restart`ed. Called once per device.
+   * device saves its checklist, its frontier, its roster and the removals it forgot to those stores after each
+   * change, starts from whatever they already hold, and can be `restart`ed. Called once per device.
    */
   readonly storage?: (id: NodeId) => readonly Store[];
   /**
@@ -105,8 +105,9 @@ export class Cluster {
   /**
    * Build a device: a clock that reads `wallOffset` ms off the cluster's time
    * (on top of the device's own skew), and a peer that saves to the device's
-   * stores and starts from what they hold, if it has any: the list, the frontier, the roster, and whether
-   * it is still joining. `joining` says that a device is being made to join a roster, which it is only the
+   * stores and starts from what they hold, if it has any: the list, the frontier, the roster, whether
+   * it is still joining, and the removals it forgot, so that a device that restarts still turns away an add whose
+   * removal it forgot. `joining` says that a device is being made to join a roster, which it is only the
    * first time; after that what the copies say is what counts. A device whose copies say it was joining
    * may hold a list, since it can write before it is told the roster, and it starts from it.
    */
@@ -141,15 +142,23 @@ export class Cluster {
       ...settings,
       state: loaded.state,
       frontier: loaded.frontier,
+      forgotten: loaded.forgotten,
       roster: membership.roster,
       ...(membership.retired === undefined ? {} : { retired: membership.retired }),
       joining: membership.joining,
       // What a device wrote while it was joining is in its copies with the flag, and starts again from them.
       resuming: loaded.membership.joining,
-      onChange: (state, frontier) => saveChecklist(copies, state, frontier, (device as Peer).membership()),
+      // What the device forgot is saved in the same document as the list it forgot it from.
+      onChange: (state, frontier) => saveChecklist(copies, state, frontier, (device as Peer).membership(), (device as Peer).forgotten()),
       // The devices retired are saved with the roster, so a device that restarts still turns a retired one away.
       onRoster: (roster, retired) =>
-        saveChecklist(copies, (device as Peer).state, (device as Peer).frontier, retired.size === 0 ? { roster, joining: false } : { roster, joining: false, retired }),
+        saveChecklist(
+          copies,
+          (device as Peer).state,
+          (device as Peer).frontier,
+          retired.size === 0 ? { roster, joining: false } : { roster, joining: false, retired },
+          (device as Peer).forgotten(),
+        ),
     });
     device = made;
     return made;
@@ -168,7 +177,7 @@ export class Cluster {
     // A device that is joining says so in its copies at once, so that one that restarts before it hears
     // anything is still joining and not open to every device.
     const copies = this.stores.get(id);
-    if (copies) saveChecklist(copies, joined.state, joined.frontier, joined.membership());
+    if (copies) saveChecklist(copies, joined.state, joined.frontier, joined.membership(), joined.forgotten());
     this.network.register(id, (from, message) => this.peer(id).receive(from, message));
     // Its first greeting comes within one interval, like the first greetings of the devices the cluster began with.
     this.nextHello.set(id, this.network.now + Math.floor(this.random() * this.gossipEvery));
