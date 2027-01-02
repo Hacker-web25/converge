@@ -1,6 +1,7 @@
 import { emptyChecklist, mergeChecklists, type ChecklistState } from "./checklist";
 import { decodeChecklist, encodeSaved } from "./codec";
 import { canonicalForm } from "./digest";
+import { emptyForgotten, mergeForgotten, sameForgotten, type Forgotten } from "./forgotten";
 import { emptyFrontier, frontierOf, mergeFrontiers, sameFrontier, type Frontier } from "./frontier";
 import { mergeMemberships, sameMembership, unmanaged, type Membership } from "./roster";
 import type { Store } from "./store";
@@ -10,11 +11,15 @@ function needCopies(copies: readonly Store[]): void {
 }
 
 /** What a copy holds, if it holds a complete document that passes every check. */
-function readable(copy: Store): { state: ChecklistState; frontier: Frontier; membership: Membership } | undefined {
+function readable(
+  copy: Store,
+): { state: ChecklistState; frontier: Frontier; membership: Membership; forgotten: Forgotten } | undefined {
   const text = copy.read();
   if (text === undefined) return undefined;
   const decoded = decodeChecklist(text);
-  return decoded.ok ? { state: decoded.state, frontier: decoded.frontier, membership: decoded.membership } : undefined;
+  return decoded.ok
+    ? { state: decoded.state, frontier: decoded.frontier, membership: decoded.membership, forgotten: decoded.forgotten }
+    : undefined;
 }
 
 /**
@@ -42,6 +47,12 @@ function readable(copy: Store): { state: ChecklistState; frontier: Frontier; mem
  * frontier or its membership is. Copies in the same state keep the order
  * they were given in. This reads and decodes every copy on each save.
  *
+ * The tags the device forgot (see `Peer.clear`) are saved in the same document as the list, so that no copy holds
+ * a list that has forgotten a removal without the memory of it. A copy that lacks a tag the others hold is behind,
+ * like one that lacks a name on the roster, and is written first. Unlike the roster, the tags may shrink: a device
+ * keeps only the newest few (`PeerOptions.maxCleared`), so a save that lets go of the oldest is not refused. A caller
+ * that does not pass them saves a device that remembers nothing, so whoever saves for a `Peer` passes `Peer.forgotten()`.
+ *
  * A save may not take anything off the roster a copy holds, make a device that a copy says is joining look as
  * if it never was, or make a device that a copy retired count again: a device that forgot its roster would deal
  * with everyone and take lists it must not take, one that forgot a retirement would wait for a device that the
@@ -61,21 +72,24 @@ export function saveChecklist(
   state: ChecklistState,
   frontier: Frontier = frontierOf(state),
   membership: Membership = unmanaged(),
+  forgotten: Forgotten = emptyForgotten(),
 ): void {
   needCopies(copies);
-  const text = encodeSaved(state, frontier, membership);
+  const text = encodeSaved(state, frontier, membership, forgotten);
   const held = copies.map(readable);
-  // What the device has is the checklist, the frontier and the membership, and a copy can be behind in
-  // any of them: a frontier can move on while the checklist stays the same, once data can be thrown away,
+  // What the device has is the checklist, the frontier, the membership and the tags it forgot, and a copy can
+  // be behind in any of them: a frontier can move on while the checklist stays the same, once data can be thrown away,
   // and a roster can grow while neither changes.
   let newest = emptyChecklist();
   let newestFrontier = emptyFrontier();
   let newestMembership = unmanaged();
+  let newestForgotten = emptyForgotten();
   for (const copy of held) {
     if (!copy) continue;
     newest = mergeChecklists(newest, copy.state);
     newestFrontier = mergeFrontiers(newestFrontier, copy.frontier);
     newestMembership = mergeMemberships(newestMembership, copy.membership);
+    newestForgotten = mergeForgotten(newestForgotten, copy.forgotten);
   }
   if (!sameMembership(mergeMemberships(membership, newestMembership), membership)) {
     throw new RangeError(
@@ -92,7 +106,8 @@ export function saveChecklist(
       holds &&
       canonicalForm(holds.state) === target &&
       sameFrontier(holds.frontier, newestFrontier) &&
-      sameMembership(holds.membership, newestMembership);
+      sameMembership(holds.membership, newestMembership) &&
+      sameForgotten(holds.forgotten, newestForgotten);
     (current ? upToDate : behind).push(copy);
   });
   for (const copy of [...behind, ...upToDate]) copy.write(text);
@@ -132,6 +147,13 @@ export interface LoadResult {
    * device that is not managed saved, says nobody and not joining.
    */
   readonly membership: Membership;
+  /**
+   * The tags of the removals the device forgot, joined over every copy that could be read, so a tag that only
+   * one copy holds is found. A copy saved before version 5, and one saved by a device that forgot nothing, has none.
+   * It can hold more than a device keeps (`PeerOptions.maxCleared`), since copies that were cut short may hold tags
+   * that the last complete save let go of; the device keeps the newest when it starts.
+   */
+  readonly forgotten: Forgotten;
   readonly outcome: LoadOutcome;
   /** One report per copy, in the order the copies were given. */
   readonly copies: readonly CopyReport[];
@@ -162,6 +184,7 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
   let state = emptyChecklist();
   let frontier = emptyFrontier();
   let membership = unmanaged();
+  let forgotten = emptyForgotten();
   const reports: CopyReport[] = [];
   const versions: (number | undefined)[] = [];
   for (const copy of copies) {
@@ -176,6 +199,7 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
       state = mergeChecklists(state, decoded.state);
       frontier = mergeFrontiers(frontier, decoded.frontier);
       membership = mergeMemberships(membership, decoded.membership);
+      forgotten = mergeForgotten(forgotten, decoded.forgotten);
       reports.push({ status: "ok" });
       versions.push(decoded.version);
     } else {
@@ -187,5 +211,5 @@ export function loadChecklist(copies: readonly Store[]): LoadResult {
   const damaged = reports.filter((report) => report.status === "damaged").length;
   const outcome: LoadOutcome =
     good > 0 ? (damaged > 0 ? "recovered" : "ok") : damaged > 0 ? "unreadable" : "fresh";
-  return { state, frontier, membership, outcome, copies: reports, versions };
+  return { state, frontier, membership, forgotten, outcome, copies: reports, versions };
 }
