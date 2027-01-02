@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalForgotten,
   compareTags,
   emptyForgotten,
   forgottenList,
@@ -102,5 +103,25 @@ describe("newestForgotten", () => {
     expect(newestForgotten(forgotten, 1).size).toBe(1);
     expect(newestForgotten(forgotten, 0).size).toBe(0);
     expect(forgotten.size).toBe(2);
+  });
+});
+
+describe("canonicalForgotten", () => {
+  it("is the tags in the order they are kept in, as a list", () => {
+    expect(canonicalForgotten(set(tag(20), tag(3, 1), tag(3, 0)))).toBe(JSON.stringify([tag(3, 0), tag(3, 1), tag(20)]));
+    expect(canonicalForgotten(emptyForgotten())).toBe("[]");
+  });
+
+  it("is the same for the same tags in any order, and different when one tag differs", () => {
+    expect(canonicalForgotten(set(tag(1), tag(2)))).toBe(canonicalForgotten(set(tag(2), tag(1))));
+    expect(canonicalForgotten(set(tag(1), tag(2)))).not.toBe(canonicalForgotten(set(tag(1), tag(3))));
+    expect(canonicalForgotten(set(tag(1)))).not.toBe(canonicalForgotten(set(tag(1), tag(2))));
+  });
+
+  it("does not run two tags together, even when a device's name has a comma or a quote in it", () => {
+    const one = set(tag(1, 0, 'a","b'));
+    const two = set(tag(1, 0, "a"), tag(1, 0, "b"));
+    expect(canonicalForgotten(one)).not.toBe(canonicalForgotten(two));
+    expect(JSON.parse(canonicalForgotten(one))).toEqual([tag(1, 0, 'a","b')]);
   });
 });

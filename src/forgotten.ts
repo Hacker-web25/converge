@@ -83,3 +83,11 @@ export function newestForgotten(forgotten: Forgotten, max: number): Forgotten {
   if (forgotten.size <= max) return forgotten;
   return new Set(forgottenList(forgotten).slice(forgotten.size - max));
 }
+
+/**
+ * A text form of the tags that is the same for sets that hold the same tags, whatever order they were forgotten
+ * in: the tags in the order they are kept in, as a JSON list. A saved document's digest is worked out from it.
+ */
+export function canonicalForgotten(forgotten: Forgotten): string {
+  return JSON.stringify(forgottenList(forgotten));
+}
