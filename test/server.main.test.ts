@@ -83,6 +83,24 @@ describe("the relay command", () => {
     expect(await started.exited).toBe(0);
   }, 20_000);
 
+  it("says goodbye and exits 0 when it is signalled the moment it says it is listening, in every one of many started together", async () => {
+    // The line that says it is listening is the cue for whoever reads it, so the signal can arrive before anything else the
+    // process does. With many starting at once the child is often not running between two statements.
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const codes = await Promise.all(
+      Array.from({ length: 24 }, async (_, n) => {
+        const started = run(["--port", "0"]);
+        await listening(started);
+        started.child.kill(signals[n % 2]);
+        return { code: await started.exited, out: started.out() };
+      }),
+    );
+    for (const [n, result] of codes.entries()) {
+      expect(result.code, `process ${n}`).toBe(0);
+      expect(result.out, `process ${n}`).toContain(signals[n % 2]);
+    }
+  }, 60_000);
+
   it("prints the usage and exits 0 for --help", async () => {
     const started = run(["--help"]);
     expect(await started.exited).toBe(0);

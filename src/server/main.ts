@@ -22,8 +22,6 @@ async function main(argv: readonly string[], env: Readonly<Record<string, string
     process.stderr.write(`relay: cannot listen on ${host}:${port}: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
-  const shown = host.includes(":") ? `[${host}]` : host;
-  process.stdout.write(`converge relay listening on ws://${shown}:${actual}/room/<name>\n`);
   let stopping = false;
   const stop = (signal: string): void => {
     if (stopping) return;
@@ -31,8 +29,12 @@ async function main(argv: readonly string[], env: Readonly<Record<string, string
     process.stdout.write(`${signal}: saying goodbye to clients and stopping\n`);
     void relay.close().then(() => process.exit(0));
   };
+  // Before the line that says it is listening: whoever reads that line may signal the process at once, and a
+  // signal that comes before these are set would end the process with no goodbye and no exit code.
   process.on("SIGINT", () => stop("SIGINT"));
   process.on("SIGTERM", () => stop("SIGTERM"));
+  const shown = host.includes(":") ? `[${host}]` : host;
+  process.stdout.write(`converge relay listening on ws://${shown}:${actual}/room/<name>\n`);
   return undefined;
 }
 
