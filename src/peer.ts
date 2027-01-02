@@ -710,8 +710,11 @@ export class Peer {
    * is started again from what it saved from handing out a tag it has used: the checklist alone no
    * longer shows the newest stamp it made.
    *
-   * It also remembers the tags (see `PeerOptions.maxCleared`). A device that has not forgotten a removal
-   * still sends it, with the add it covers, and without this memory the next merge would put both back.
+   * It also remembers the tags (see `PeerOptions.maxCleared`), and `forgotten()` already holds them when the smaller
+   * checklist is handed to `onChange`, so a device that saves there saves the list and the memory of what it
+   * forgot in one document. If `onChange` throws, nothing was forgotten and the memory is as it was. A device that
+   * has not forgotten a removal still sends it, with the add it covers, and without this memory the next merge
+   * would put both back.
    * Whatever arrives with a tag it remembers is left out, whether it comes with the removal or without
    * it. Without it means a device that never saw the removal and still holds the add alive, which the
    * roster is there to rule out. If one turns up all the same, its add is turned away here for as long
@@ -720,12 +723,20 @@ export class Peer {
   clear(roster?: Iterable<NodeId>): number {
     const tags = this.clearable(roster);
     if (tags.length === 0) return 0;
-    this.commit(clearTombstones(this.state, tags));
+    // The memory is made before the list is handed over, so that what is saved with the smaller list names
+    // what it forgot, and it is put back if the list is not taken.
+    const before = this.cleared;
+    this.remember(tags);
+    try {
+      this.commit(clearTombstones(this.state, tags));
+    } catch (error) {
+      this.cleared = before;
+      throw error;
+    }
     for (const held of this.removalViews.values()) {
       for (const tag of tags) held.delete(tag);
     }
     this.removalSources.clear();
-    this.remember(tags);
     return tags.length;
   }
 

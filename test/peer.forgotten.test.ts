@@ -130,3 +130,73 @@ describe("a Peer that is started from the tags it forgot", () => {
     }
   });
 });
+
+describe("the memory when a Peer forgets", () => {
+  it("holds the forgotten tags already when the smaller list is handed to onChange, so one save can hold both", () => {
+    const seen: { removed: number; adds: number; forgotten: string[] }[] = [];
+    let phone: Peer | undefined;
+    const made = peerAt("phone", 1_000, {
+      onChange: (checklist) =>
+        void seen.push({ removed: checklist.items.removed.size, adds: checklist.items.adds.size, forgotten: [...(phone as Peer).forgotten()] }),
+    });
+    phone = made;
+    const laptop = peerAt("laptop", 1_000);
+    const milk = made.add("milk");
+    laptop.receive("phone", state(made.state));
+    laptop.remove(milk);
+    made.receive("laptop", state(laptop.state));
+    seen.length = 0;
+    expect(made.clear(["laptop"])).toBe(1);
+    const tag = [...laptop.state.items.removed][0] as string;
+    // The hook ran once, with the list that no longer has the removal or the add, and the tag already remembered.
+    expect(seen).toEqual([{ removed: 0, adds: 0, forgotten: [tag] }]);
+  });
+
+  it("is as it was when onChange throws, and a later clear forgets the same tags", () => {
+    let failing = true;
+    let phone: Peer | undefined;
+    const sawDuringFailure: string[][] = [];
+    const made = peerAt("phone", 1_000, {
+      onChange: () => {
+        if (failing) {
+          sawDuringFailure.push([...(phone as Peer).forgotten()]);
+          throw new Error("disk full");
+        }
+      },
+    });
+    phone = made;
+    failing = false;
+    const laptop = peerAt("laptop", 1_000);
+    const milk = made.add("milk");
+    laptop.receive("phone", state(made.state));
+    laptop.remove(milk);
+    made.receive("laptop", state(laptop.state));
+    failing = true;
+    const before = made.forgotten();
+    expect(() => made.clear(["laptop"])).toThrow("disk full");
+    // While the hook was running the tag was remembered, and once it threw it was not.
+    expect(sawDuringFailure).toHaveLength(1);
+    expect(sawDuringFailure[0]).toHaveLength(1);
+    expect(made.forgotten()).toBe(before);
+    expect(made.state.items.removed.size).toBe(1);
+    failing = false;
+    expect(made.clear(["laptop"])).toBe(1);
+    expect(made.forgotten().size).toBe(1);
+  });
+
+  it("does not change the memory when it takes in a list, so what is saved for it is the memory it had", () => {
+    const seen: number[] = [];
+    let phone: Peer | undefined;
+    const { phone: forgot, laptop } = phoneForgot();
+    phone = peerAt("phone", 5_000, {
+      state: forgot.state,
+      frontier: forgot.frontier,
+      forgotten: forgot.forgotten(),
+      onChange: () => void seen.push((phone as Peer).forgotten().size),
+    });
+    const eggs = laptop.add("eggs");
+    expect(eggs).toBeTruthy();
+    phone.receive("laptop", state(laptop.state));
+    expect(seen).toEqual([1]);
+  });
+});
