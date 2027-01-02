@@ -146,7 +146,7 @@ describe("a Peer that has forgotten a removal", () => {
     expect(phone.state.items.removed.has(tag)).toBe(true);
   });
 
-  it("is not remembered when the device starts again, which is a limit and not a feature", () => {
+  it("is not remembered when the device starts again without the tags it forgot, so a device that saves has to save them (see `forgotten`)", () => {
     const { phone, laptop, tag } = phoneForgot();
     const again = peerAt("phone", 5_000, { state: phone.state, frontier: phone.frontier });
     again.receive("laptop", state(laptop.state));

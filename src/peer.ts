@@ -18,7 +18,7 @@ import { emptyForgotten, mergeForgotten, newestForgotten, type Forgotten } from 
 import { dominates, emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
 import type { NodeId } from "./network";
 import { byCode } from "./order";
-import { type Tag } from "./orset";
+import { isTag, type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
 import {
   admitDevice,
@@ -217,9 +217,17 @@ export interface PeerOptions {
    * How many removals this device remembers having forgotten (see `Peer.clear`), so as not to take
    * them back from a device that still holds them. Past this the oldest are let go of, and one of
    * those can come back from a device that holds it, as a removal, until it is forgotten again.
-   * 0 remembers none. The memory is not saved. Default `MAX_CLEARED`.
+   * 0 remembers none. It is the newest ones by stamp that are kept. Default `MAX_CLEARED`.
    */
   readonly maxCleared?: number;
+  /**
+   * The removals this device had forgotten before it stopped, as `Peer.forgotten` gave them and it saved them. A
+   * device that starts from them turns away an add that one of them covered, as it did before it stopped, and does not
+   * take back a removal that a device which still holds it sends. Without them a device that starts again has
+   * forgotten that it forgot. At most `maxCleared` are kept, the newest by stamp, and a tag that is not written as
+   * this program writes tags is refused with a `RangeError`.
+   */
+  readonly forgotten?: Forgotten;
   /**
    * The roster to start from: the devices that count (see `Peer.roster`). A device that was given one
    * before it stopped starts from it. Without one the device is not managed, and does what it always did.
@@ -268,7 +276,7 @@ export interface PeerOptions {
  */
 export type PeerSettings = Omit<
   PeerOptions,
-  "state" | "frontier" | "onChange" | "roster" | "retired" | "joining" | "resuming" | "onRoster"
+  "state" | "frontier" | "onChange" | "roster" | "retired" | "joining" | "resuming" | "onRoster" | "forgotten"
 >;
 
 /** The default for `PeerOptions.wholeStateUpTo`. */
@@ -363,6 +371,12 @@ export class Peer {
     if (!Number.isSafeInteger(this.maxCleared) || this.maxCleared < 0) {
       throw new RangeError(`maxCleared must be a whole number, 0 or more, got ${this.maxCleared}`);
     }
+    if (options.forgotten) {
+      for (const tag of options.forgotten) {
+        if (!isTag(tag)) throw new RangeError(`${JSON.stringify(tag)} is not a tag as this program writes them, so it cannot be kept as forgotten`);
+      }
+      this.cleared = newestForgotten(options.forgotten, this.maxCleared);
+    }
     if (options.state) this.state = options.state;
     this.onRoster = options.onRoster;
     this.onJoinRequest = options.onJoinRequest;
@@ -417,6 +431,16 @@ export class Peer {
   membership(): Membership {
     const joining = this.joining && this.roster.size === 0;
     return this.retired.size === 0 ? { roster: this.roster, joining } : { roster: this.roster, joining, retired: this.retired };
+  }
+
+  /**
+   * The removals this device forgot and remembers having forgotten: the newest `maxCleared` of them, by stamp. It is
+   * what a device saves with its list, and what `PeerOptions.forgotten` starts a device from again, so that a device
+   * that is started again still turns away an add whose removal it forgot. Only the tags are kept: the removals and
+   * the adds they covered are gone from the list. The set is never changed once made.
+   */
+  forgotten(): Forgotten {
+    return this.cleared;
   }
 
   /**
