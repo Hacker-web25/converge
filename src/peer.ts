@@ -14,11 +14,11 @@ import {
 } from "./checklist";
 import { ClockDriftError, type HybridClock } from "./clock";
 import { digestOf } from "./digest";
+import { emptyForgotten, mergeForgotten, newestForgotten, type Forgotten } from "./forgotten";
 import { dominates, emptyFrontier, frontierOf, mergeFrontiers, newestStamp, type Frontier } from "./frontier";
-import { compareHlc } from "./hlc";
 import type { NodeId } from "./network";
 import { byCode } from "./order";
-import { parseTag, type Tag } from "./orset";
+import { type Tag } from "./orset";
 import { bucketRuns, splitState } from "./pieces";
 import {
   admitDevice,
@@ -326,7 +326,8 @@ export class Peer {
   private readonly views = new Map<NodeId, Frontier>();
   private readonly removalViews = new Map<NodeId, Set<Tag>>();
   private readonly removalSources = new Map<NodeId, ReadonlySet<Tag>>();
-  private readonly cleared = new Set<Tag>();
+  /** The removals this device forgot, at most `maxCleared` of them, the newest by stamp. Replaced, never changed in place. */
+  private cleared: Forgotten = emptyForgotten();
   private readonly maxCleared: number;
   private readonly maxViews: number;
   private readonly onView: ((device: NodeId, view: Frontier) => void) | undefined;
@@ -704,17 +705,13 @@ export class Peer {
     return tags.length;
   }
 
-  /** Remember that these tags were forgotten, oldest first, letting go of the oldest ones past the limit. */
+  /**
+   * Remember that these tags were forgotten, and keep the newest `maxCleared` of all the tags this device forgot,
+   * by stamp. It is the tags that decide which are let go of and not the order they were forgotten in, so the same
+   * tags are kept by a device that is started again from the ones it saved.
+   */
   private remember(tags: readonly Tag[]): void {
-    const stamp = (tag: Tag) => parseTag(tag) ?? { wall: 0, counter: 0, node: tag };
-    for (const tag of [...tags].sort((a, b) => compareHlc(stamp(a), stamp(b)))) {
-      this.cleared.delete(tag);
-      this.cleared.add(tag);
-    }
-    for (const tag of this.cleared) {
-      if (this.cleared.size <= this.maxCleared) break;
-      this.cleared.delete(tag);
-    }
+    this.cleared = newestForgotten(mergeForgotten(this.cleared, tags), this.maxCleared);
   }
 
   /**
