@@ -1,6 +1,7 @@
 import { stampsOf, type ChecklistState, type ItemFields } from "./checklist";
 import { digestOf, fingerprintOf } from "./digest";
 import { canonicalFrontier, covers, dominates, frontierOf, type Frontier } from "./frontier";
+import { canonicalForgotten, emptyForgotten, readForgotten, type Forgotten } from "./forgotten";
 import type { Hlc } from "./hlc";
 import type { LwwRegister } from "./lww";
 import { byCode } from "./order";
@@ -45,6 +46,14 @@ export const ROSTER_VERSION = 3;
  * before this version can still read what such a device saved. See `encodeSaved`.
  */
 export const RETIRED_VERSION = 4;
+
+/**
+ * Version of the layout of what a device saves when it has forgotten removals (see `Peer.clear`). It is version 4 with the
+ * tags that were forgotten added, so that the memory of them is saved in the same document as the list they were forgotten
+ * from. A device that forgot nothing goes on writing version 4, 3 or 2, so a page from before this version can still read
+ * what such a device saved. See `encodeSaved`.
+ */
+export const FORGOTTEN_VERSION = 5;
 
 function encodeStamp(stamp: Hlc) {
   return { wall: stamp.wall, counter: stamp.counter, node: stamp.node };
@@ -98,11 +107,13 @@ function encodeBody(state: ChecklistState) {
 
 /**
  * The digest of a saved document: a fingerprint of the checklist's digest and of the frontier, and for
- * version 3 of the membership as well, so damage to any of them shows. A version 2 document has no membership.
+ * version 3 of the membership as well, and for version 5 of the forgotten tags too, so damage to any of them
+ * shows. A version 2 document has no membership, and a document before version 5 has no forgotten tags.
  */
-function savedDigest(state: ChecklistState, frontier: Frontier, membership?: Membership): string {
+function savedDigest(state: ChecklistState, frontier: Frontier, membership?: Membership, forgotten?: Forgotten): string {
   const parts = [digestOf(state), canonicalFrontier(frontier)];
   if (membership) parts.push(canonicalMembership(membership));
+  if (forgotten) parts.push(canonicalForgotten(forgotten));
   return fingerprintOf(parts.join(":"));
 }
 
@@ -195,6 +206,11 @@ export type DecodeResult =
        * versions 1 and 2 describe, so for those it is nobody and not joining.
        */
       readonly membership: Membership;
+      /**
+       * The removals the device forgot, or none for a document before version 5, whose device forgot nothing
+       * it remembers.
+       */
+      readonly forgotten: Forgotten;
       readonly version: number;
     }
   | { readonly ok: false; readonly error: string };
@@ -204,6 +220,7 @@ interface Document {
   readonly state: ChecklistState;
   readonly frontier: Frontier;
   readonly membership: Membership;
+  readonly forgotten: Forgotten;
   readonly version: number;
 }
 
@@ -294,13 +311,26 @@ function decodeRegister<T>(
 
 /**
  * The keys of a version 1 document, of a version 2 one, which has the frontier as well, of a
- * version 3 one, which has the roster and whether the device is joining besides, and of a version 4
- * one, which also has the devices that were retired.
+ * version 3 one, which has the roster and whether the device is joining besides, of a version 4
+ * one, which also has the devices that were retired, and of a version 5 one, which has the tags that were forgotten too.
  */
 const CHECKLIST_KEYS = ["format", "version", "adds", "removed", "fields", "digest"];
 const SAVED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "digest"];
 const ROSTER_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "roster", "joining", "digest"];
 const RETIRED_KEYS = ["format", "version", "adds", "removed", "fields", "frontier", "roster", "joining", "retired", "digest"];
+const FORGOTTEN_KEYS = [
+  "format",
+  "version",
+  "adds",
+  "removed",
+  "fields",
+  "frontier",
+  "roster",
+  "joining",
+  "retired",
+  "cleared",
+  "digest",
+];
 
 /**
  * A frontier as `encodeSaved` writes it: stamps with one for each device, in order of the
@@ -329,31 +359,35 @@ function read(text: string): Document {
   }
 
   // The version decides which keys the document must have, so it is looked at first. Anything
-  // that is not version 2, 3 or 4 is held to the keys of version 1, and refused for its version below.
+  // that is not version 2, 3, 4 or 5 is held to the keys of version 1, and refused for its version below.
   const wanted = isRecord(parsed) ? parsed.version : undefined;
   const keys =
-    wanted === RETIRED_VERSION
-      ? RETIRED_KEYS
-      : wanted === ROSTER_VERSION
-        ? ROSTER_KEYS
-        : wanted === SAVED_VERSION
-          ? SAVED_KEYS
-          : CHECKLIST_KEYS;
+    wanted === FORGOTTEN_VERSION
+      ? FORGOTTEN_KEYS
+      : wanted === RETIRED_VERSION
+        ? RETIRED_KEYS
+        : wanted === ROSTER_VERSION
+          ? ROSTER_KEYS
+          : wanted === SAVED_VERSION
+            ? SAVED_KEYS
+            : CHECKLIST_KEYS;
   const doc = expectObject(parsed, "$", keys);
   if (doc.format !== FORMAT) fail("$.format", `must be "${FORMAT}"`);
   if (
     doc.version !== VERSION &&
     doc.version !== SAVED_VERSION &&
     doc.version !== ROSTER_VERSION &&
-    doc.version !== RETIRED_VERSION
+    doc.version !== RETIRED_VERSION &&
+    doc.version !== FORGOTTEN_VERSION
   ) {
     fail(
       "$.version",
-      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}, ${SAVED_VERSION}, ${ROSTER_VERSION} and ${RETIRED_VERSION}`,
+      `unsupported version ${JSON.stringify(doc.version)}, this reader knows ${VERSION}, ${SAVED_VERSION}, ${ROSTER_VERSION}, ${RETIRED_VERSION} and ${FORGOTTEN_VERSION}`,
     );
   }
   const saved = doc.version !== VERSION;
   const managed = doc.version === ROSTER_VERSION || doc.version === RETIRED_VERSION;
+  const forgetting = doc.version === FORGOTTEN_VERSION;
 
   const adds = new Map<string, string>();
   expectArray(doc.adds, "$.adds").forEach((entry, i) => {
@@ -412,34 +446,48 @@ function read(text: string): Document {
     }
   }
 
-  // Versions 1 and 2 are what a device that is not managed writes. Only versions 3 and 4 have a membership,
-  // and it always holds something, since a device that holds nothing has no use for it.
+  // Versions 1 and 2 are what a device that is not managed writes. Versions 3 and 4 have a membership, and it always
+  // holds something, since a device that holds nothing has no use for it. Version 5 is for a device that forgot
+  // removals, which may be one that is not managed, given a roster by its caller, so its membership may be empty.
   let membership = unmanaged();
-  if (managed) {
+  if (managed || forgetting) {
     const members = readMembers(doc.roster);
     if (!members.ok) fail("$.roster", members.error);
     const joining = expectBoolean(doc.joining, "$.joining");
     if (joining && members.roster.size > 0) fail("$.joining", "is true although the device holds a roster, so it is not joining");
-    if (!joining && members.roster.size === 0) {
+    if (managed && !joining && members.roster.size === 0) {
       fail("$.roster", "is empty and the device is not joining, so version 3 has nothing to say about it");
     }
     membership = { roster: members.roster, joining };
     // Version 4 is a version 3 that retired somebody, and nothing else, so it must name at least one device, each on the roster.
-    if (doc.version === RETIRED_VERSION) {
+    // Version 5 always has the key, and it is empty for a device that retired nobody.
+    if (doc.version === RETIRED_VERSION || forgetting) {
       const retired = readMembers(doc.retired, "retired");
       if (!retired.ok) fail("$.retired", retired.error);
-      if (retired.roster.size === 0) fail("$.retired", "is empty, so version 4 has nothing to say about it");
-      membership = { ...membership, retired: retired.roster };
+      if (doc.version === RETIRED_VERSION && retired.roster.size === 0) {
+        fail("$.retired", "is empty, so version 4 has nothing to say about it");
+      }
+      if (retired.roster.size > 0) membership = { ...membership, retired: retired.roster };
       const problem = membershipProblem(membership);
       if (problem !== undefined) fail("$.retired", problem);
     }
   }
 
+  // Only version 5 has forgotten tags, and it always holds at least one, since a device that forgot nothing writes an older version.
+  let forgotten = emptyForgotten();
+  if (forgetting) {
+    const cleared = readForgotten(doc.cleared, "cleared");
+    if (!cleared.ok) fail("$.cleared", cleared.error);
+    if (cleared.forgotten.size === 0) fail("$.cleared", "is empty, so version 5 has nothing to say about it");
+    forgotten = cleared.forgotten;
+  }
+
   // Checked last, so a document with a visible fault is told apart from one that
   // looks fine but no longer matches what was written (a flipped bit in a value).
   const written = expectString(doc.digest, "$.digest");
-  const expected =
-    managed
+  const expected = forgetting
+    ? savedDigest(state, frontier, membership, forgotten)
+    : managed
       ? savedDigest(state, frontier, membership)
       : saved
         ? savedDigest(state, frontier)
@@ -447,7 +495,7 @@ function read(text: string): Document {
   if (expected !== written) {
     fail("$.digest", "does not match the content, so the copy is damaged");
   }
-  return { state, frontier, membership, version: doc.version as number };
+  return { state, frontier, membership, forgotten, version: doc.version as number };
 }
 
 /**

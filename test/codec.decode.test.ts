@@ -67,8 +67,8 @@ describe("decodeChecklist: text that is not a checklist document", () => {
   });
 
   it("refuses a version it does not know, and says which", () => {
-    const error = errorOf(damaged((doc) => (doc.version = 5)));
-    expect(error).toBe("$.version: unsupported version 5, this reader knows 1, 2, 3 and 4");
+    const error = errorOf(damaged((doc) => (doc.version = 6)));
+    expect(error).toBe("$.version: unsupported version 6, this reader knows 1, 2, 3, 4 and 5");
   });
 
   it.each([["the text \"1\"", "1"], ["1.5", 1.5], ["null", null]])("refuses version %s", (_name, version) => {

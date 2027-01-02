@@ -101,9 +101,9 @@ describe("decodeChecklist: the keys of each version", () => {
 
   it("refuses a version it does not know, whether or not it has a frontier, and says which versions it knows", () => {
     const doc: Doc = JSON.parse(encodeChecklist(sample()));
-    doc.version = 5;
-    expect(errorOf(JSON.stringify(doc))).toBe("$.version: unsupported version 5, this reader knows 1, 2, 3 and 4");
-    expect(errorOf(damaged((saved) => (saved.version = 5)))).toBe('$: unexpected key "frontier"');
+    doc.version = 6;
+    expect(errorOf(JSON.stringify(doc))).toBe("$.version: unsupported version 6, this reader knows 1, 2, 3, 4 and 5");
+    expect(errorOf(damaged((saved) => (saved.version = 6)))).toBe('$: unexpected key "frontier"');
   });
 });
 

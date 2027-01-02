@@ -233,9 +233,9 @@ describe("decodeChecklist: a version 4 document that is wrong", () => {
 
   it("refuses a version it does not know, and says which versions it knows", () => {
     const one = parsed(encodeChecklist(sample()));
-    one.version = 5;
-    expect(errorOf(JSON.stringify(one))).toBe("$.version: unsupported version 5, this reader knows 1, 2, 3 and 4");
+    one.version = 6;
+    expect(errorOf(JSON.stringify(one))).toBe("$.version: unsupported version 6, this reader knows 1, 2, 3, 4 and 5");
     // A version it does not know is held to the keys of version 1, so a document that has the keys of version 4 fails on the first extra one.
-    expect(errorOf(edited((doc) => (doc.version = 5)))).toBe('$: unexpected key "frontier"');
+    expect(errorOf(edited((doc) => (doc.version = 6)))).toBe('$: unexpected key "frontier"');
   });
 });
