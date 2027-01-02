@@ -298,6 +298,12 @@ describe("decodeChecklist: a version 3 document that is wrong", () => {
     );
   });
 
+  it("refuses a device that is joining and holds a roster of a single name, as it does one of many", () => {
+    expect(errorOf(edited((doc) => ((doc.roster = ["phone"]), (doc.joining = true))))).toBe(
+      "$.joining: is true although the device holds a roster, so it is not joining",
+    );
+  });
+
   it("refuses a device that holds no roster and is not joining, which version 3 has nothing to say about", () => {
     expect(errorOf(edited((doc) => ((doc.roster = []), (doc.joining = false))))).toBe(
       "$.roster: is empty and the device is not joining, so version 3 has nothing to say about it",
